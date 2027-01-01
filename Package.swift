@@ -39,6 +39,7 @@ let package = Package(
             resources: [
                 .copy("Resources/locales"),
                 .copy("Resources/icon.png"),
+                .copy("Resources/PrivacyInfo.xcprivacy"),
             ]
         ),
         .executableTarget(

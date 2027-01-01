@@ -6,6 +6,7 @@ import ClashVergeTunnelShared
 protocol FlowRelay: AnyObject {
     func start()
     func stop()
+    func stop(completion: @escaping () -> Void)
 }
 
 /// Relays one TCP flow to mihomo through SOCKS5, or directly to mihomo's local DNS listener.
@@ -24,10 +25,18 @@ final class TCPRelay: FlowRelay {
     private var connection: NWConnection?
     private var incoming = Data()
     private var finished = false
+    private var transportReady = false
     private var handshakeComplete = false
     private var connectionEOF = false
+    private var clientEOF = false
+    private var proxyEOF = false
+    private var flowReadClosed = false
+    private var flowWriteClosed = false
     private var handshakeTimeout: DispatchWorkItem?
     private var halfCloseTimeout: DispatchWorkItem?
+
+    private static let handshakeTimeoutInterval: TimeInterval = 10
+    private static let halfCloseTimeoutInterval: TimeInterval = 30
 
     var onFinish: (() -> Void)?
 
@@ -51,6 +60,7 @@ final class TCPRelay: FlowRelay {
             FlowCompat.open(self.flow) { [weak self] error in
                 guard let self else { return }
                 self.queue.async {
+                    guard !self.finished else { return }
                     if let error {
                         self.finish(error: error)
                     } else {
@@ -62,18 +72,28 @@ final class TCPRelay: FlowRelay {
     }
 
     func stop() {
+        stop(completion: {})
+    }
+
+    func stop(completion: @escaping () -> Void) {
         queue.async { [weak self] in
             self?.finish(error: nil)
+            completion()
         }
     }
 
     private func connect() {
+        guard !finished, connection == nil else { return }
         let targetHost: String
         let targetPort: UInt16
         switch mode {
         case .socks5:
             targetHost = configuration.proxyHost
-            targetPort = UInt16(configuration.proxyPort)
+            guard let port = UInt16(exactly: configuration.proxyPort) else {
+                finish(error: RelayError("Invalid relay port \(configuration.proxyPort)."))
+                return
+            }
+            targetPort = port
         case .dns(let port):
             targetHost = "127.0.0.1"
             targetPort = port
@@ -88,26 +108,32 @@ final class TCPRelay: FlowRelay {
             using: .tcp
         )
         self.connection = connection
+        transportReady = false
 
         let timeout = DispatchWorkItem { [weak self] in
             guard let self, !self.finished, !self.handshakeComplete else { return }
             self.finish(error: RelayError("Timed out starting relay for \(self.label)."))
         }
         handshakeTimeout = timeout
-        queue.asyncAfter(deadline: .now() + 10, execute: timeout)
+        queue.asyncAfter(deadline: .now() + Self.handshakeTimeoutInterval, execute: timeout)
 
-        connection.stateUpdateHandler = { [weak self] state in
-            guard let self else { return }
+        connection.stateUpdateHandler = { [weak self, weak connection] state in
+            guard let self, let connection, !self.finished, self.connection === connection else { return }
             switch state {
             case .ready:
+                guard !self.transportReady else { return }
+                self.transportReady = true
                 switch self.mode {
                 case .dns:
                     self.beginSplice()
                 case .socks5:
                     self.sendGreeting()
                 }
-            case .failed(let error), .waiting(let error):
+            case .failed(let error):
                 self.finish(error: error)
+            case .waiting(let error):
+                // .waiting is recoverable; the handshake timeout or a later .failed decides.
+                ExtensionLog.debug("TCP relay waiting (\(self.label)): \(error.localizedDescription)")
             case .cancelled:
                 break
             default:
@@ -127,6 +153,7 @@ final class TCPRelay: FlowRelay {
     }
 
     private func readMethodSelection() {
+        guard !finished else { return }
         guard incoming.count >= 2 else {
             if connectionEOF {
                 finish(error: RelayError("SOCKS5 proxy closed before selecting an authentication method."))
@@ -135,21 +162,23 @@ final class TCPRelay: FlowRelay {
             }
             return
         }
-        let selection = incoming.prefix(2)
-        incoming.removeFirst(2)
-        guard selection[selection.startIndex] == SOCKS5.version else {
+        let base = incoming.startIndex
+        let version = incoming[base]
+        let method = incoming[base + 1]
+        incoming = Data(incoming.dropFirst(2))
+        guard version == SOCKS5.version else {
             finish(error: RelayError("Malformed SOCKS5 method reply."))
             return
         }
-        let method = selection[selection.startIndex + 1]
         switch method {
         case SOCKS5.noAuthentication:
             sendConnect()
         case SOCKS5.usernamePasswordAuthentication:
-            guard configuration.usesAuthentication,
-                  let username = configuration.proxyUsername,
-                  let password = configuration.proxyPassword,
-                  let request = SOCKS5.usernamePasswordRequest(username: username, password: password) else {
+            guard let credentials = configuration.authenticationCredentials,
+                  let request = SOCKS5.usernamePasswordRequest(
+                      username: credentials.username,
+                      password: credentials.password
+                  ) else {
                 finish(error: RelayError("SOCKS5 proxy requested username/password authentication but none is configured."))
                 return
             }
@@ -160,6 +189,7 @@ final class TCPRelay: FlowRelay {
     }
 
     private func readAuthReply() {
+        guard !finished else { return }
         guard incoming.count >= 2 else {
             if connectionEOF {
                 finish(error: RelayError("SOCKS5 proxy closed during authentication."))
@@ -168,9 +198,11 @@ final class TCPRelay: FlowRelay {
             }
             return
         }
-        let reply = incoming.prefix(2)
-        incoming.removeFirst(2)
-        guard reply[reply.startIndex] == 0x01, reply[reply.startIndex + 1] == 0x00 else {
+        let base = incoming.startIndex
+        let status = incoming[base]
+        let result = incoming[base + 1]
+        incoming = Data(incoming.dropFirst(2))
+        guard status == 0x01, result == 0x00 else {
             finish(error: RelayError("SOCKS5 username/password authentication failed."))
             return
         }
@@ -178,6 +210,7 @@ final class TCPRelay: FlowRelay {
     }
 
     private func sendConnect() {
+        guard !finished else { return }
         guard case .socks5(let destination, let port) = mode else {
             finish(error: RelayError("Internal relay mode mismatch."))
             return
@@ -190,9 +223,10 @@ final class TCPRelay: FlowRelay {
     }
 
     private func readConnectReply() {
+        guard !finished else { return }
         switch SOCKS5.parseReply(incoming) {
         case .value(let reply):
-            incoming.removeFirst(reply.consumedLength)
+            incoming = Data(incoming.dropFirst(reply.consumedLength))
             guard reply.succeeded else {
                 finish(error: RelayError("SOCKS5 CONNECT failed for \(label): \(reply.failureDescription)."))
                 return
@@ -211,17 +245,14 @@ final class TCPRelay: FlowRelay {
 
     private func receiveMore(_ completion: @escaping () -> Void) {
         guard let connection else { return }
-        connection.receive(minimumIncompleteLength: 1, maximumLength: 65_536) { [weak self] data, _, isComplete, error in
-            guard let self, !self.finished else { return }
+        connection.receive(minimumIncompleteLength: 1, maximumLength: 65_536) { [weak self, weak connection] data, _, isComplete, error in
+            guard let self, let connection, !self.finished, self.connection === connection else { return }
             if let error {
                 self.finish(error: error)
                 return
             }
             if let data, !data.isEmpty {
                 self.incoming.append(data)
-                if isComplete { self.connectionEOF = true }
-                completion()
-                return
             }
             if isComplete {
                 self.connectionEOF = true
@@ -237,54 +268,62 @@ final class TCPRelay: FlowRelay {
         handshakeComplete = true
         handshakeTimeout?.cancel()
         handshakeTimeout = nil
-        ExtensionLog.debug("relay connected: \(label)")
+        ExtensionLog.debug("TCP relay connected")
         pumpProxyToFlow()
         pumpFlowToProxy()
     }
 
     private func pumpProxyToFlow() {
-        guard !finished else { return }
+        guard !finished, !proxyEOF else { return }
         if !incoming.isEmpty {
             let data = incoming
-            incoming.removeAll(keepingCapacity: true)
-            writeToFlow(data)
+            incoming = Data()
+            writeToFlow(data) { [weak self] in self?.pumpProxyToFlow() }
             return
         }
         guard let connection else { return }
-        connection.receive(minimumIncompleteLength: 1, maximumLength: 65_536) { [weak self] data, _, isComplete, error in
-            guard let self, !self.finished else { return }
+        connection.receive(minimumIncompleteLength: 1, maximumLength: 65_536) { [weak self, weak connection] data, _, isComplete, error in
+            guard let self, let connection, !self.finished, self.connection === connection else { return }
             if let error {
                 self.finish(error: error)
                 return
             }
             if let data, !data.isEmpty {
-                self.writeToFlow(data)
+                self.writeToFlow(data) { [weak self] in
+                    guard let self else { return }
+                    if isComplete {
+                        self.handleProxyEOF()
+                    } else {
+                        self.pumpProxyToFlow()
+                    }
+                }
                 return
             }
             if isComplete {
-                self.flow.closeWriteWithError(nil)
-                self.finish(error: nil)
-                return
+                self.handleProxyEOF()
+            } else {
+                self.pumpProxyToFlow()
             }
-            self.pumpProxyToFlow()
         }
     }
 
-    private func writeToFlow(_ data: Data) {
+    private func writeToFlow(_ data: Data, completion: @escaping () -> Void) {
+        guard !finished else { return }
         flow.write(data) { [weak self] error in
             guard let self else { return }
             self.queue.async {
+                guard !self.finished else { return }
                 if let error {
                     self.finish(error: error)
                 } else {
-                    self.pumpProxyToFlow()
+                    completion()
                 }
             }
         }
     }
 
     private func pumpFlowToProxy() {
-        guard !finished else { return }
+        guard !finished, !clientEOF else { return }
         flow.readData { [weak self] data, error in
             guard let self else { return }
             self.queue.async {
@@ -304,37 +343,63 @@ final class TCPRelay: FlowRelay {
         }
     }
 
+    /// The proxy/server finished sending (FIN). Propagate the half-close to the flow but
+    /// keep reading the client upload until it also sends EOF or the timeout fires.
+    private func handleProxyEOF() {
+        guard !finished, !proxyEOF else { return }
+        proxyEOF = true
+        closeFlowWrite(error: nil)
+        if clientEOF {
+            finish(error: nil)
+            return
+        }
+        armHalfCloseTimeout()
+    }
+
+    /// The client finished sending (EOF). Propagate FIN to the proxy and wait for the
+    /// proxy response direction to finish, bounded by the half-close timeout.
     private func handleClientEOF() {
-        flow.closeReadWithError(nil)
+        guard !finished, !clientEOF else { return }
+        clientEOF = true
+        closeFlowRead(error: nil)
+        armHalfCloseTimeout()
         guard let connection else {
             finish(error: nil)
             return
         }
-        let timeout = DispatchWorkItem { [weak self] in
-            self?.finish(error: nil)
-        }
-        halfCloseTimeout?.cancel()
-        halfCloseTimeout = timeout
-        queue.asyncAfter(deadline: .now() + 30, execute: timeout)
-        connection.send(content: nil, isComplete: true, completion: .contentProcessed { [weak self] error in
+        connection.send(content: nil, isComplete: true, completion: .contentProcessed { [weak self, weak connection] error in
             guard let self else { return }
             self.queue.async {
+                guard !self.finished, let connection, self.connection === connection else { return }
                 if let error {
                     self.finish(error: error)
+                } else if self.proxyEOF {
+                    self.finish(error: nil)
                 }
-                // Otherwise wait for the proxy side to finish sending its response.
             }
         })
     }
 
+    private func armHalfCloseTimeout() {
+        guard !finished else { return }
+        halfCloseTimeout?.cancel()
+        let timeout = DispatchWorkItem { [weak self] in
+            self?.finish(error: nil)
+        }
+        halfCloseTimeout = timeout
+        queue.asyncAfter(deadline: .now() + Self.halfCloseTimeoutInterval, execute: timeout)
+    }
+
     private func sendToProxy(_ data: Data, completion: @escaping () -> Void) {
+        guard !finished else { return }
         guard let connection else {
             finish(error: RelayError("Relay connection is closed."))
             return
         }
-        connection.send(content: data, completion: .contentProcessed { [weak self] error in
+        connection.send(content: data, completion: .contentProcessed { [weak self, weak connection] error in
             guard let self else { return }
             self.queue.async {
+                guard !self.finished, let connection, self.connection === connection else { return }
                 if let error {
                     self.finish(error: error)
                 } else {
@@ -342,6 +407,18 @@ final class TCPRelay: FlowRelay {
                 }
             }
         })
+    }
+
+    private func closeFlowRead(error: Error?) {
+        guard !flowReadClosed else { return }
+        flowReadClosed = true
+        FlowCompat.closeRead(flow, error: error)
+    }
+
+    private func closeFlowWrite(error: Error?) {
+        guard !flowWriteClosed else { return }
+        flowWriteClosed = true
+        FlowCompat.closeWrite(flow, error: error)
     }
 
     private func finish(error: Error?) {
@@ -356,16 +433,11 @@ final class TCPRelay: FlowRelay {
         connection = nil
         if let error {
             ExtensionLog.error("TCP relay failed (\(label)): \(error.localizedDescription)")
-            let flowError = NSError(
-                domain: "io.github.clash-verge-rev.clash-verge-rev.relay",
-                code: 1,
-                userInfo: [NSLocalizedDescriptionKey: error.localizedDescription]
-            )
-            flow.closeReadWithError(flowError)
-            flow.closeWriteWithError(flowError)
+            closeFlowRead(error: error)
+            closeFlowWrite(error: error)
         } else {
-            flow.closeReadWithError(nil)
-            flow.closeWriteWithError(nil)
+            closeFlowRead(error: nil)
+            closeFlowWrite(error: nil)
         }
         onFinish?()
         onFinish = nil

@@ -57,19 +57,29 @@ public struct SystemInformation: Equatable, Sendable {
 public final class NetworkInfoService: @unchecked Sendable {
     public static let shared = NetworkInfoService()
 
-    private let session: URLSession
+    public static let defaultPublicIPEndpoints: [URL] = [
+        "https://ipinfo.io/json",
+        "https://api.ip.sb/geoip",
+    ].compactMap(URL.init(string:))
 
-    public init(session: URLSession? = nil) {
+    static let maxPublicIPResponseBytes = 64 * 1024
+    static let publicIPRequestTimeout: TimeInterval = 5
+
+    private let session: URLSession
+    private let endpoints: [URL]
+
+    public init(session: URLSession? = nil, endpoints: [URL]? = nil) {
         if let session {
             self.session = session
         } else {
             let configuration = URLSessionConfiguration.ephemeral
-            configuration.timeoutIntervalForRequest = 5
+            configuration.timeoutIntervalForRequest = Self.publicIPRequestTimeout
             configuration.timeoutIntervalForResource = 8
             configuration.waitsForConnectivity = false
             configuration.requestCachePolicy = .reloadIgnoringLocalAndRemoteCacheData
             self.session = URLSession(configuration: configuration)
         }
+        self.endpoints = endpoints ?? Self.defaultPublicIPEndpoints
     }
 
     // MARK: Interfaces
@@ -155,20 +165,27 @@ public final class NetworkInfoService: @unchecked Sendable {
     }
 
     private static func macAddress(from address: UnsafeMutablePointer<sockaddr>) -> String? {
-        let link = UnsafeRawPointer(address).assumingMemoryBound(to: sockaddr_dl.self)
+        macAddress(rawLinkLayerAddress: UnsafeRawPointer(address))
+    }
+
+    /// Reads the link-layer address from a `sockaddr_dl`, honoring `sdl_len` so long
+    /// interface names (e.g. `bridge0`) are not rejected by the 12-byte `sdl_data` array.
+    static func macAddress(rawLinkLayerAddress raw: UnsafeRawPointer) -> String? {
+        let link = raw.assumingMemoryBound(to: sockaddr_dl.self)
         let nameLength = Int(link.pointee.sdl_nlen)
         let addressLength = Int(link.pointee.sdl_alen)
         guard addressLength == 6 else { return nil }
 
-        let dataCapacity = MemoryLayout.size(ofValue: link.pointee.sdl_data)
-        guard nameLength + addressLength <= dataCapacity else { return nil }
+        let dataOffset = MemoryLayout<sockaddr_dl>.size - MemoryLayout.size(ofValue: link.pointee.sdl_data)
+        let totalLength = Int(link.pointee.sdl_len)
+        let requiredLength = dataOffset + nameLength + addressLength
+        guard totalLength > 0, requiredLength <= totalLength else { return nil }
 
-        let bytes: [UInt8] = withUnsafePointer(to: link.pointee.sdl_data) { pointer in
-            pointer.withMemoryRebound(to: UInt8.self, capacity: dataCapacity) { raw in
-                Array(UnsafeBufferPointer(start: raw + nameLength, count: addressLength))
-            }
-        }
-        guard bytes.count == 6, bytes.contains(where: { $0 != 0 }) else { return nil }
+        let bytes = Array(UnsafeBufferPointer(
+            start: raw.advanced(by: dataOffset + nameLength).assumingMemoryBound(to: UInt8.self),
+            count: addressLength
+        ))
+        guard bytes.contains(where: { $0 != 0 }) else { return nil }
         return bytes.map { String(format: "%02x", $0) }.joined(separator: ":")
     }
 
@@ -195,17 +212,13 @@ public final class NetworkInfoService: @unchecked Sendable {
     // MARK: Public IP
 
     public func fetchPublicIP() async -> PublicIPInfo? {
-        let endpoints = ["https://ipinfo.io/json", "https://api.ip.sb/geoip"]
         for endpoint in endpoints {
-            guard let url = URL(string: endpoint) else { continue }
-            var request = URLRequest(url: url, timeoutInterval: 5)
+            var request = URLRequest(url: endpoint, timeoutInterval: Self.publicIPRequestTimeout)
             request.httpMethod = "GET"
             request.setValue("application/json", forHTTPHeaderField: "Accept")
             request.setValue("ClashVerge/\(ClashDefaults.appVersion)", forHTTPHeaderField: "User-Agent")
             do {
-                let (data, response) = try await session.data(for: request)
-                guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else { continue }
-                if let info = Self.parsePublicIP(data) { return info }
+                if let info = try await fetchPublicIP(from: request) { return info }
             } catch {
                 continue
             }
@@ -213,8 +226,45 @@ public final class NetworkInfoService: @unchecked Sendable {
         return nil
     }
 
+    private func fetchPublicIP(from request: URLRequest) async throws -> PublicIPInfo? {
+        let (bytes, response) = try await session.bytes(for: request)
+        guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
+            bytes.task.cancel()
+            return nil
+        }
+        if http.expectedContentLength > Int64(Self.maxPublicIPResponseBytes) {
+            bytes.task.cancel()
+            return nil
+        }
+
+        var data = Data()
+        data.reserveCapacity(4096)
+        for try await byte in bytes {
+            guard data.count < Self.maxPublicIPResponseBytes else {
+                bytes.task.cancel()
+                return nil
+            }
+            data.append(byte)
+        }
+        guard data.count <= Self.maxPublicIPResponseBytes else { return nil }
+        return Self.parsePublicIP(data)
+    }
+
+    /// Validates an IPv4/IPv6 address using `inet_pton`.
+    public static func isValidIPAddress(_ value: String) -> Bool {
+        let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, !trimmed.contains("/"), !trimmed.contains("%") else { return false }
+        var v4 = in_addr()
+        let isV4 = trimmed.withCString { inet_pton(AF_INET, $0, &v4) } == 1
+        if isV4 { return true }
+        var v6 = in6_addr()
+        let isV6 = trimmed.withCString { inet_pton(AF_INET6, $0, &v6) } == 1
+        return isV6
+    }
+
     /// Parses either ipinfo.io or api.ip.sb JSON payloads.
     public static func parsePublicIP(_ data: Data) -> PublicIPInfo? {
+        guard data.count <= Self.maxPublicIPResponseBytes else { return nil }
         guard let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return nil }
 
         func string(_ keys: String...) -> String? {
@@ -227,7 +277,7 @@ public final class NetworkInfoService: @unchecked Sendable {
             return nil
         }
 
-        guard let ip = string("ip"), ip.contains(".") || ip.contains(":") else { return nil }
+        guard let ip = string("ip"), isValidIPAddress(ip) else { return nil }
         return PublicIPInfo(
             ip: ip,
             city: string("city"),

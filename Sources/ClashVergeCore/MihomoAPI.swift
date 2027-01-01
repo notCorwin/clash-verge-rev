@@ -287,46 +287,6 @@ public struct ConnectionsSnapshot: Equatable, Sendable {
     }
 }
 
-public struct RuntimeConfigSnapshot: Decodable, Equatable, Sendable {
-    public let port: Int?
-    public let socksPort: Int?
-    public let mixedPort: Int?
-    public let allowLan: Bool?
-    public let mode: String?
-    public let logLevel: String?
-    public let ipv6: Bool?
-    public let unifiedDelay: Bool?
-    public let tun: Tun?
-
-    public struct Tun: Decodable, Equatable, Sendable {
-        public let enable: Bool?
-        public let stack: String?
-        public let autoRoute: Bool?
-        public let strictRoute: Bool?
-        public let autoDetectInterface: Bool?
-        public let device: String?
-        public let mtu: Int?
-        public let dnsHijack: [String]?
-
-        enum CodingKeys: String, CodingKey {
-            case enable, stack, device, mtu
-            case autoRoute = "auto-route"
-            case strictRoute = "strict-route"
-            case autoDetectInterface = "auto-detect-interface"
-            case dnsHijack = "dns-hijack"
-        }
-    }
-
-    enum CodingKeys: String, CodingKey {
-        case port, mode, ipv6, tun
-        case socksPort = "socks-port"
-        case mixedPort = "mixed-port"
-        case allowLan = "allow-lan"
-        case logLevel = "log-level"
-        case unifiedDelay = "unified-delay"
-    }
-}
-
 public struct TrafficSample: Equatable, Sendable {
     public let upload: Int
     public let download: Int
@@ -417,10 +377,18 @@ public final class MihomoAPI: @unchecked Sendable {
         session.invalidateAndCancel()
     }
 
+    static func urlHostComponent(_ host: String) -> String {
+        let trimmed = host.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.contains(":"), !trimmed.hasPrefix("[") {
+            return "[\(trimmed)]"
+        }
+        return trimmed
+    }
+
     private func makeURL(path: String, query: [(String, String)] = []) throws -> URL {
         var components = URLComponents()
         components.scheme = "http"
-        components.host = host
+        components.host = Self.urlHostComponent(host)
         components.port = port
         // Paths are assembled with `pathSegment` already percent-encoding dynamic
         // segments; assign the encoded path directly so `%` is not encoded again.
@@ -504,11 +472,6 @@ public final class MihomoAPI: @unchecked Sendable {
     public func version() async throws -> MihomoVersion {
         let data = try await send(try request("GET", "/version"))
         return try decode(MihomoVersion.self, from: data)
-    }
-
-    public func configs() async throws -> RuntimeConfigSnapshot {
-        let data = try await send(try request("GET", "/configs"))
-        return try decode(RuntimeConfigSnapshot.self, from: data)
     }
 
     public func updateConfig(_ patch: [String: Any]) async throws {
@@ -680,7 +643,7 @@ public final class MihomoStream: @unchecked Sendable {
             self.ownsSession = false
         } else {
             let configuration = URLSessionConfiguration.ephemeral
-            configuration.timeoutIntervalForRequest = 3_600
+            configuration.timeoutIntervalForRequest = 30
             configuration.connectionProxyDictionary = [:]
             self.session = URLSession(configuration: configuration)
             self.ownsSession = true
@@ -705,16 +668,20 @@ public final class MihomoStream: @unchecked Sendable {
         if ownsSession { session.invalidateAndCancel() }
     }
 
-    private func makeURL(channel: MihomoStreamChannel) -> URL? {
+    static func webSocketURL(host: String, port: Int, channel: MihomoStreamChannel) -> URL? {
         var components = URLComponents()
         components.scheme = "ws"
-        components.host = host
+        components.host = MihomoAPI.urlHostComponent(host)
         components.port = port
         components.path = channel.path
         if !channel.query.isEmpty {
             components.queryItems = channel.query.map { URLQueryItem(name: $0.0, value: $0.1) }
         }
         return components.url
+    }
+
+    private func makeURL(channel: MihomoStreamChannel) -> URL? {
+        Self.webSocketURL(host: host, port: port, channel: channel)
     }
 
     private func removeConnection(_ id: UUID) {
@@ -757,15 +724,83 @@ public final class MihomoStream: @unchecked Sendable {
         }
     }
 
+    private static let pingIntervalNanoseconds: UInt64 = 20_000_000_000
+    private static let pongTimeout: TimeInterval = 8
+
+    private final class PingGate: @unchecked Sendable {
+        private let lock = NSLock()
+        private var continuation: CheckedContinuation<Bool, Never>?
+        private var finished = false
+
+        func set(_ continuation: CheckedContinuation<Bool, Never>) {
+            lock.lock()
+            if finished {
+                lock.unlock()
+                continuation.resume(returning: false)
+                return
+            }
+            self.continuation = continuation
+            lock.unlock()
+        }
+
+        func finish(_ success: Bool) {
+            lock.lock()
+            if finished {
+                lock.unlock()
+                return
+            }
+            finished = true
+            let continuation = self.continuation
+            self.continuation = nil
+            lock.unlock()
+            continuation?.resume(returning: success)
+        }
+    }
+
+    private static func sendPing(socket: URLSessionWebSocketTask, timeout: TimeInterval) async -> Bool {
+        let gate = PingGate()
+        return await withCheckedContinuation { (continuation: CheckedContinuation<Bool, Never>) in
+            gate.set(continuation)
+            socket.sendPing { error in
+                gate.finish(error == nil)
+            }
+            DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + timeout) {
+                gate.finish(false)
+            }
+        }
+    }
+
+    private static func heartbeat(socket: URLSessionWebSocketTask) async {
+        while !Task.isCancelled {
+            do {
+                try await Task.sleep(nanoseconds: pingIntervalNanoseconds)
+            } catch {
+                return
+            }
+            if Task.isCancelled { return }
+            let alive = await Self.sendPing(socket: socket, timeout: pongTimeout)
+            if Task.isCancelled { return }
+            if !alive {
+                // Half-open connection: force `receive()` to fail so the producer reconnects.
+                socket.cancel(with: .goingAway, reason: nil)
+                return
+            }
+        }
+    }
+
     private static func runProducer(url: URL, secret: String, session: URLSession, continuation: AsyncStream<String>.Continuation) async {
         var backoffNanoseconds: UInt64 = 2_000_000_000
         while !Task.isCancelled {
             var request = URLRequest(url: url)
+            request.timeoutInterval = 30
             if !secret.isEmpty {
                 request.setValue("Bearer \(secret)", forHTTPHeaderField: "Authorization")
             }
             let socket = session.webSocketTask(with: request)
             socket.resume()
+            let heartbeatTask = Task {
+                await Self.heartbeat(socket: socket)
+            }
             do {
                 while !Task.isCancelled {
                     let message = try await withTaskCancellationHandler {
@@ -786,9 +821,14 @@ public final class MihomoStream: @unchecked Sendable {
             } catch {
                 // Connection dropped or task cancelled; fall through to cleanup/reconnect.
             }
+            heartbeatTask.cancel()
             socket.cancel(with: .goingAway, reason: nil)
             if Task.isCancelled { break }
-            try? await Task.sleep(nanoseconds: backoffNanoseconds)
+            do {
+                try await Task.sleep(nanoseconds: backoffNanoseconds)
+            } catch {
+                break
+            }
             backoffNanoseconds = min(backoffNanoseconds * 2, 30_000_000_000)
         }
         continuation.finish()

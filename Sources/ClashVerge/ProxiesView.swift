@@ -94,8 +94,8 @@ private enum ProxyTypeFormat {
     }
 }
 
-private func proxyByteText(_ value: Int) -> String {
-    value <= 0 ? "0 B" : Format.bytes(value)
+private func proxyByteText(_ value: Int, locale: Locale) -> String {
+    value <= 0 ? "0 B" : Format.bytes(value, locale: locale)
 }
 
 private func parseISO8601Date(_ raw: String) -> Date? {
@@ -115,6 +115,11 @@ struct ProxiesView: View {
     @State private var sortOption: ProxySortOption = .default
     @State private var searchText = ""
     @State private var showProviders = false
+    @State private var isRefreshing = false
+    @State private var refreshGeneration = 0
+    @State private var refreshTask: Task<Void, Never>?
+    @State private var isSelecting = false
+    @State private var selectionTask: Task<Void, Never>?
 
     var body: some View {
         VStack(spacing: 14) {
@@ -152,18 +157,27 @@ struct ProxiesView: View {
                     .controlSize(.mini)
                     .scaleEffect(0.85)
                     .help(l10n.t("native.common.working"))
+                    .accessibilityLabel(l10n.t("native.common.working"))
             }
 
             modeSelector
 
             Button {
-                Task { await model.refreshProxies() }
+                refreshProxies()
             } label: {
-                Image(systemName: "arrow.clockwise")
+                if isRefreshing {
+                    ProgressView()
+                        .controlSize(.mini)
+                        .scaleEffect(0.7)
+                        .frame(width: 13, height: 13)
+                } else {
+                    Image(systemName: "arrow.clockwise")
+                }
             }
             .buttonStyle(.verge())
             .help(l10n.t("native.proxies.refresh"))
-            .disabled(!model.isCoreRunning)
+            .accessibilityLabel(l10n.t("native.proxies.refresh"))
+            .disabled(!model.isCoreRunning || isRefreshing || isSelecting)
 
             Button {
                 Task { await model.testAllProxies() }
@@ -222,6 +236,7 @@ struct ProxiesView: View {
                 .buttonStyle(.plain)
                 .disabled(!model.isCoreRunning)
                 .help(l10n.t(mode.descriptionKey))
+                .accessibilityAddTraits(selected ? .isSelected : [])
             }
         }
         .padding(2)
@@ -492,7 +507,7 @@ struct ProxiesView: View {
     }
 
     private func groupGrid(_ group: ProxyNode, items: [ProxyMemberItem]) -> some View {
-        let selectable = ProxyTypeFormat.isSelectableGroup(group.type) && model.isCoreRunning
+        let selectable = ProxyTypeFormat.isSelectableGroup(group.type) && model.isCoreRunning && !isSelecting && !isRefreshing
         return Group {
             if items.isEmpty {
                 emptyMembersView
@@ -514,9 +529,9 @@ struct ProxiesView: View {
 
     private var gridColumns: [GridItem] {
         let configured = model.verge.proxyLayoutColumn
-        if configured > 0 {
-            let count = min(max(configured, 1), 6)
-            return Array(repeating: GridItem(.flexible(), spacing: 10), count: count)
+        // Legacy `proxy_layout_column = 6` was the "auto" sentinel, so treat it as adaptive.
+        if configured >= 1, configured <= 5 {
+            return Array(repeating: GridItem(.flexible(), spacing: 10), count: configured)
         }
         return [GridItem(.adaptive(minimum: 220, maximum: 320), spacing: 10)]
     }
@@ -596,9 +611,33 @@ struct ProxiesView: View {
         return result
     }
 
+    private func refreshProxies() {
+        guard !isRefreshing, !isSelecting else { return }
+        isRefreshing = true
+        refreshGeneration &+= 1
+        let generation = refreshGeneration
+        refreshTask = Task {
+            await model.refreshProxies()
+            guard generation == refreshGeneration else { return }
+            isRefreshing = false
+            refreshTask = nil
+        }
+    }
+
     private func select(member: ProxyMemberItem, in group: ProxyNode) {
-        guard ProxyTypeFormat.isSelectableGroup(group.type), model.isCoreRunning, member.name != group.now else { return }
-        Task { _ = await model.selectProxy(group: group.name, nodeName: member.name) }
+        guard ProxyTypeFormat.isSelectableGroup(group.type),
+              model.isCoreRunning,
+              member.name != group.now,
+              !isSelecting,
+              !isRefreshing else { return }
+        isSelecting = true
+        let groupName = group.name
+        let nodeName = member.name
+        selectionTask = Task {
+            _ = await model.selectProxy(group: groupName, nodeName: nodeName)
+            isSelecting = false
+            selectionTask = nil
+        }
     }
 
     private func strategyDescription(_ raw: String) -> String {
@@ -684,6 +723,7 @@ private struct GroupNavigatorRow: View {
 private struct ProxyNodeCard: View {
     @EnvironmentObject private var model: AppModel
     @EnvironmentObject private var l10n: Localization
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     let group: ProxyNode
     let member: ProxyMemberItem
@@ -702,42 +742,58 @@ private struct ProxyNodeCard: View {
     }
 
     var body: some View {
-        HStack(alignment: .top, spacing: 9) {
-            NodeIconView(name: member.name, icon: member.node.icon, size: 30, showRemote: model.verge.enableGroupIcon)
+        ZStack(alignment: .bottomTrailing) {
+            Button {
+                if isSelectable { onSelect() }
+            } label: {
+                HStack(alignment: .top, spacing: 9) {
+                    NodeIconView(name: member.name, icon: member.node.icon, size: 30, showRemote: model.verge.enableGroupIcon)
 
-            VStack(alignment: .leading, spacing: 6) {
-                HStack(alignment: .firstTextBaseline, spacing: 6) {
-                    Text(member.name)
-                        .font(.system(size: 12.5, weight: .semibold))
-                        .foregroundStyle(Color.primary.opacity(0.94))
-                        .lineLimit(2)
-                        .multilineTextAlignment(.leading)
-                        .fixedSize(horizontal: false, vertical: true)
-                    Spacer(minLength: 0)
-                    if isSelected {
-                        Image(systemName: "checkmark.circle.fill")
-                            .font(.system(size: 14, weight: .semibold))
-                            .foregroundStyle(Color.vergeAccent)
-                            .help(l10n.t("native.proxies.current"))
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack(alignment: .firstTextBaseline, spacing: 6) {
+                            Text(member.name)
+                                .font(.system(size: 12.5, weight: .semibold))
+                                .foregroundStyle(Color.primary.opacity(0.94))
+                                .lineLimit(2)
+                                .multilineTextAlignment(.leading)
+                                .fixedSize(horizontal: false, vertical: true)
+                            Spacer(minLength: 0)
+                            if isSelected {
+                                Image(systemName: "checkmark.circle.fill")
+                                    .font(.system(size: 14, weight: .semibold))
+                                    .foregroundStyle(Color.vergeAccent)
+                                    .help(l10n.t("native.proxies.current"))
+                                    .accessibilityHidden(true)
+                            }
+                        }
+
+                        HStack(spacing: 5) {
+                            Badge(
+                                text: ProxyTypeFormat.readable(member.node.type),
+                                tone: ProxyTypeFormat.tone(member.node.type),
+                                compact: true
+                            )
+                            DelayBadgeView(state: member.delay, compact: true)
+                            Spacer(minLength: 0)
+                        }
+                        .padding(.trailing, isBuiltinPolicy ? 0 : 28)
                     }
                 }
+                .padding(10)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+            }
+            .buttonStyle(.plain)
+            .disabled(!isSelectable)
+            .accessibilityAddTraits(isSelected ? [.isSelected] : [])
+            .accessibilityValue(Text(isSelected ? l10n.t("native.proxies.current") : ""))
 
-                HStack(spacing: 5) {
-                    Badge(
-                        text: ProxyTypeFormat.readable(member.node.type),
-                        tone: ProxyTypeFormat.tone(member.node.type),
-                        compact: true
-                    )
-                    DelayBadgeView(state: member.delay, compact: true)
-                    Spacer(minLength: 0)
-                    if !isBuiltinPolicy {
-                        testButton
-                    }
-                }
+            if !isBuiltinPolicy {
+                testButton
+                    .padding(.trailing, 10)
+                    .padding(.bottom, 10)
             }
         }
-        .padding(10)
-        .frame(maxWidth: .infinity, alignment: .leading)
         .background(
             RoundedRectangle(cornerRadius: 12, style: .continuous)
                 .fill(isSelected ? Color.vergeAccent.opacity(0.07) : (hovered ? Color.vergeCardHover : Color.vergeCard))
@@ -750,17 +806,10 @@ private struct ProxyNodeCard: View {
                 )
         )
         .shadow(color: Color.black.opacity(isSelected ? 0.05 : 0.025), radius: 4, x: 0, y: 1)
-        .scaleEffect(hovered && isSelectable ? 1.012 : 1)
-        .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-        .onTapGesture {
-            if isSelectable { onSelect() }
-        }
-        .accessibilityElement(children: .combine)
-        .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : [.isButton])
-        .accessibilityAction { if isSelectable { onSelect() } }
+        .scaleEffect(hovered && isSelectable && !reduceMotion ? 1.012 : 1)
         .onHover { hovered = $0 }
-        .animation(.easeOut(duration: 0.14), value: hovered)
-        .animation(.easeOut(duration: 0.16), value: isSelected)
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.14), value: hovered)
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: isSelected)
         .contextMenu {
             if !isBuiltinPolicy {
                 Button {
@@ -768,6 +817,7 @@ private struct ProxyNodeCard: View {
                 } label: {
                     Label(l10n.t("native.proxies.testNode"), systemImage: "bolt.fill")
                 }
+                .disabled(!model.isCoreRunning || member.delay?.isTesting == true)
             }
             Button {
                 model.copyToClipboard(member.name, toast: l10n.t("native.common.copied"))
@@ -799,7 +849,8 @@ private struct ProxyNodeCard: View {
         }
         .buttonStyle(.plain)
         .help(l10n.t("native.proxies.testNode"))
-        .disabled(member.delay?.isTesting == true)
+        .accessibilityLabel(Text("\(l10n.t("native.proxies.testNode")) \(member.name)"))
+        .disabled(!model.isCoreRunning || member.delay?.isTesting == true)
     }
 }
 
@@ -932,8 +983,8 @@ private struct ProxyProvidersSheet: View {
                 } else {
                     ScrollView {
                         LazyVStack(spacing: 0) {
-                            ForEach(providers.indices, id: \.self) { index in
-                                ProviderRow(provider: providers[index], showDivider: index < providers.count - 1)
+                            ForEach(providers) { provider in
+                                ProviderRow(provider: provider, showDivider: provider.id != providers.last?.id)
                             }
                         }
                         .padding(.horizontal, 22)
@@ -963,6 +1014,7 @@ private struct ProxyProvidersSheet: View {
 private struct ProviderRow: View {
     @EnvironmentObject private var model: AppModel
     @EnvironmentObject private var l10n: Localization
+    @Environment(\.locale) private var locale
 
     let provider: ProxyProvider
     let showDivider: Bool
@@ -1038,7 +1090,7 @@ private struct ProviderRow: View {
         guard let raw = provider.updatedAt, !raw.isEmpty else { return nil }
         let label = l10n.t("native.profiles.updatedAt")
         if let date = parseISO8601Date(raw) {
-            return "\(label) \(Format.relative(date))"
+            return "\(label) \(Format.relative(date, locale: locale))"
         }
         return "\(label) \(raw)"
     }
@@ -1067,7 +1119,7 @@ private struct ProviderRow: View {
                     .font(.system(size: 10.5, weight: .medium))
                     .foregroundStyle(Color.vergeTextSecondary)
                 Spacer()
-                Text(total > 0 ? "\(proxyByteText(used)) / \(proxyByteText(total))" : proxyByteText(used))
+                Text(total > 0 ? "\(proxyByteText(used, locale: locale)) / \(proxyByteText(total, locale: locale))" : proxyByteText(used, locale: locale))
                     .font(.system(size: 10.5, weight: .medium))
                     .monospacedDigit()
                     .foregroundStyle(Color.primary.opacity(0.85))
@@ -1086,11 +1138,11 @@ private struct ProviderRow: View {
             }
 
             HStack(spacing: 8) {
-                Text("↑ \(proxyByteText(upload))")
-                Text("↓ \(proxyByteText(download))")
+                Text("↑ \(proxyByteText(upload, locale: locale))")
+                Text("↓ \(proxyByteText(download, locale: locale))")
                 Spacer(minLength: 0)
                 if let expireDate {
-                    Text("\(l10n.t("native.profiles.expires")) \(Format.dateTime(expireDate))")
+                    Text("\(l10n.t("native.profiles.expires")) \(Format.dateTime(expireDate, locale: locale))")
                         .foregroundStyle(expired ? Color.vergeDanger : Color.vergeTextSecondary)
                 }
             }

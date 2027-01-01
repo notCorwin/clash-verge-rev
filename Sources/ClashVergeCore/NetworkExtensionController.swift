@@ -32,6 +32,7 @@ public enum NetworkExtensionError: LocalizedError, Equatable, Sendable {
     case invalidSignature
     case forbiddenByPolicy
     case activationRequiresReboot
+    case activationTimedOut
     case activationFailed(String)
     case connectionTimedOut
     case disconnectTimedOut
@@ -54,12 +55,48 @@ public enum NetworkExtensionError: LocalizedError, Equatable, Sendable {
             return "macOS policy does not allow this network extension to be activated."
         case .activationRequiresReboot:
             return "The network extension will become available after the next restart."
+        case .activationTimedOut:
+            return "The network extension activation request timed out."
         case .activationFailed(let message):
             return "Could not activate the network extension: \(message)"
         case .connectionTimedOut:
             return "The network extension did not become active in time."
         case .disconnectTimedOut:
             return "The network extension did not stop in time."
+        }
+    }
+}
+
+/// Small async mutex used to serialise the controller's lifecycle operations without
+/// blocking any thread while a Network Extension IPC call is in flight.
+private final class NetworkExtensionAsyncLock: @unchecked Sendable {
+    private let lock = NSLock()
+    private var locked = false
+    private var waiters: [CheckedContinuation<Void, Never>] = []
+
+    func acquire() async {
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            lock.lock()
+            if !locked {
+                locked = true
+                lock.unlock()
+                continuation.resume()
+            } else {
+                waiters.append(continuation)
+                lock.unlock()
+            }
+        }
+    }
+
+    func release() {
+        lock.lock()
+        if waiters.isEmpty {
+            locked = false
+            lock.unlock()
+        } else {
+            let next = waiters.removeFirst()
+            lock.unlock()
+            next.resume()
         }
     }
 }
@@ -72,11 +109,21 @@ public final class NetworkExtensionController: @unchecked Sendable {
 
     /// Called when the controller learns about a state change (including approval prompts).
     public var stateHandler: (@Sendable (NetworkExtensionState) -> Void)?
+    /// Generation-aware variant of `stateHandler`. When set it receives a monotonically
+    /// increasing generation so listeners can ignore stale reports from superseded operations.
+    public var stateWithGenerationHandler: (@Sendable (NetworkExtensionState, UInt64) -> Void)?
 
     private static let connectionTimeout: TimeInterval = 15
     private static let disconnectTimeout: TimeInterval = 6
     private static let activationTimeout: TimeInterval = 30
     private var statusObserver: NSObjectProtocol?
+
+    private let lifecycleLock = NetworkExtensionAsyncLock()
+    private let statusLock = NSLock()
+    private var operationGeneration: UInt64 = 0
+    private var activeOperations = 0
+    private var notificationSequence: UInt64 = 0
+    private var lastReportedState: NetworkExtensionState?
 
     public init(extensionBundleIdentifier: String = TunnelConstants.extensionBundleIdentifier) {
         self.extensionBundleIdentifier = extensionBundleIdentifier
@@ -87,9 +134,7 @@ public final class NetworkExtensionController: @unchecked Sendable {
         ) { [weak self] _ in
             guard let self else { return }
             Task { [weak self] in
-                guard let self else { return }
-                let state = await self.currentState()
-                self.report(state)
+                await self?.handleStatusNotification()
             }
         }
     }
@@ -98,6 +143,81 @@ public final class NetworkExtensionController: @unchecked Sendable {
         if let statusObserver {
             NotificationCenter.default.removeObserver(statusObserver)
         }
+    }
+
+    // MARK: - Generation bookkeeping
+
+    /// Latest lifecycle generation. Useful for callers that also apply states returned
+    /// directly by `start`/`stop`/`refreshState`.
+    public var currentGeneration: UInt64 {
+        statusLock.lock()
+        defer { statusLock.unlock() }
+        return operationGeneration
+    }
+
+    private func beginOperation() -> UInt64 {
+        statusLock.lock()
+        operationGeneration &+= 1
+        activeOperations += 1
+        let generation = operationGeneration
+        statusLock.unlock()
+        return generation
+    }
+
+    private func endOperation() {
+        statusLock.lock()
+        activeOperations = max(0, activeOperations - 1)
+        statusLock.unlock()
+    }
+
+    private func report(
+        _ state: NetworkExtensionState,
+        generation: UInt64,
+        requireIdle: Bool = false,
+        notificationSequence: UInt64? = nil
+    ) {
+        statusLock.lock()
+        guard generation == operationGeneration else {
+            statusLock.unlock()
+            return
+        }
+        if requireIdle, activeOperations > 0 {
+            statusLock.unlock()
+            return
+        }
+        if let notificationSequence, notificationSequence != self.notificationSequence {
+            statusLock.unlock()
+            return
+        }
+        if lastReportedState == state {
+            statusLock.unlock()
+            return
+        }
+        lastReportedState = state
+        statusLock.unlock()
+        if let stateWithGenerationHandler {
+            stateWithGenerationHandler(state, generation)
+        }
+        stateHandler?(state)
+    }
+
+    private func withStatusLock<T>(_ body: () -> T) -> T {
+        statusLock.lock()
+        defer { statusLock.unlock() }
+        return body()
+    }
+
+    private func handleStatusNotification() async {
+        let (generation, idle, sequence): (UInt64, Bool, UInt64) = withStatusLock {
+            let generation = operationGeneration
+            let idle = activeOperations == 0
+            notificationSequence &+= 1
+            return (generation, idle, notificationSequence)
+        }
+        // A lifecycle operation owns the state while it runs; it reports its own result.
+        guard idle else { return }
+        let state = await currentState()
+        report(state, generation: generation, requireIdle: true, notificationSequence: sequence)
     }
 
     // MARK: - Status
@@ -126,29 +246,134 @@ public final class NetworkExtensionController: @unchecked Sendable {
         }
     }
 
+    /// Removes plaintext SOCKS credentials from a persisted provider configuration.
+    static func sanitizedProviderConfiguration(_ values: [String: Any]) -> [String: Any] {
+        var sanitized = values
+        sanitized.removeValue(forKey: "proxyUsername")
+        sanitized.removeValue(forKey: "proxyPassword")
+        return sanitized
+    }
+
+    /// Sleeps without observing task cancellation. Used while unwinding a
+    /// cancelled/failed start, when the surrounding task is already cancelled.
+    static func sleepForTeardown(_ nanoseconds: UInt64) async {
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            let delay = DispatchTimeInterval.nanoseconds(Int(min(nanoseconds, UInt64(Int.max))))
+            DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + delay) {
+                continuation.resume()
+            }
+        }
+    }
+
+    /// Stops a connection that was started by an attempt which then failed or was
+    /// cancelled. `startVPNTunnel()` reports `.disconnected` until the system starts
+    /// the tunnel, so a terminal status right after the request must not short-circuit
+    /// cleanup: issue `stopVPNTunnel()` unconditionally and wait briefly for a racing
+    /// `.connecting`/`.connected` transition to surface and be stopped as well.
+    static func stopStartedConnection(
+        status: @escaping () -> NEVPNStatus,
+        stop: @escaping () -> Void,
+        now: @escaping () -> Date = { Date() },
+        sleep: @escaping (UInt64) async -> Void = { await NetworkExtensionController.sleepForTeardown($0) },
+        timeout: TimeInterval = 6,
+        gracePeriod: TimeInterval = 1.0
+    ) async -> Bool {
+        let startedAt = now()
+        let deadline = startedAt.addingTimeInterval(timeout)
+        var lastStopAt = startedAt
+        var observedNonTerminal = false
+        stop()
+
+        while true {
+            let current = now()
+            let currentStatus = status()
+            switch currentStatus {
+            case .disconnected, .invalid:
+                if observedNonTerminal {
+                    return true
+                }
+                if current.timeIntervalSince(startedAt) >= gracePeriod {
+                    if current.timeIntervalSince(lastStopAt) >= 0.2 {
+                        stop()
+                        lastStopAt = current
+                    }
+                    return true
+                }
+            default:
+                observedNonTerminal = true
+                if current.timeIntervalSince(lastStopAt) >= 0.2 {
+                    stop()
+                    lastStopAt = current
+                }
+            }
+            if current >= deadline {
+                stop()
+                ExtensionAppLog.warning("Timed out stopping partially started Network Extension connection.")
+                return false
+            }
+            let remaining = deadline.timeIntervalSince(current)
+            let interval = max(0.01, min(0.1, remaining))
+            await sleep(UInt64(interval * 1_000_000_000))
+        }
+    }
+
+    public func refreshState() async -> NetworkExtensionState {
+        let result = await refreshStateWithGeneration()
+        return result.state
+    }
+
+    /// Like `refreshState`, but also returns the generation of this refresh so callers
+    /// can drop the result if a newer lifecycle operation has since taken over.
+    public func refreshStateWithGeneration() async -> (state: NetworkExtensionState, generation: UInt64) {
+        await lifecycleLock.acquire()
+        let generation = beginOperation()
+        defer {
+            endOperation()
+            lifecycleLock.release()
+        }
+        let state = await currentState()
+        report(state, generation: generation)
+        return (state, generation)
+    }
+
     // MARK: - Activation
 
     /// Activates the bundled system extension. macOS may require user approval on first use.
     public func activateExtension() async throws {
-        report(.activating)
+        await lifecycleLock.acquire()
+        let generation = beginOperation()
+        defer {
+            endOperation()
+            lifecycleLock.release()
+        }
+        try await activateExtensionLocked(generation: generation)
+    }
+
+    private func activateExtensionLocked(generation: UInt64) async throws {
+        report(.activating, generation: generation)
         do {
             let result = try await SystemExtensionActivator.activate(
                 identifier: extensionBundleIdentifier,
-                timeout: Self.activationTimeout
+                timeout: Self.activationTimeout,
+                onNeedsApproval: { [weak self] in
+                    self?.report(.needsApproval, generation: generation)
+                }
             )
             switch result {
             case .completed:
                 return
             case .willCompleteAfterReboot:
-                report(.failed(NetworkExtensionError.activationRequiresReboot.localizedDescription))
-                throw NetworkExtensionError.activationRequiresReboot
+                let error = NetworkExtensionError.activationRequiresReboot
+                report(Self.state(for: error), generation: generation)
+                throw error
             @unknown default:
-                report(.failed("Unknown system extension activation result."))
-                throw NetworkExtensionError.activationFailed("Unknown activation result.")
+                let error = NetworkExtensionError.activationFailed("Unknown activation result.")
+                report(Self.state(for: error), generation: generation)
+                throw error
             }
         } catch {
             let mapped = Self.mapActivationError(error)
-            report(Self.state(for: mapped))
+            report(Self.state(for: mapped), generation: generation)
             throw mapped
         }
     }
@@ -157,14 +382,29 @@ public final class NetworkExtensionController: @unchecked Sendable {
 
     /// Ensures the system extension is active and starts the transparent proxy with `configuration`.
     public func start(configuration: TransparentProxyConfiguration) async throws {
-        guard configuration.isValid else {
-            report(.failed(NetworkExtensionError.invalidConfiguration.localizedDescription))
-            throw NetworkExtensionError.invalidConfiguration
+        await lifecycleLock.acquire()
+        let generation = beginOperation()
+        defer {
+            endOperation()
+            lifecycleLock.release()
         }
-        report(.activating)
+        guard configuration.isValid else {
+            let error = NetworkExtensionError.invalidConfiguration
+            report(Self.state(for: error), generation: generation)
+            throw error
+        }
+        report(.activating, generation: generation)
+        var startedConnection = false
+        var startedManager: NETransparentProxyManager?
+        var configuredManager: NETransparentProxyManager?
         do {
-            try await activateExtension()
+            try await activateExtensionLocked(generation: generation)
+            try Task.checkCancellation()
+            // If activation was waiting for approval, switch back to activating while
+            // the tunnel configuration is saved and started.
+            report(.activating, generation: generation)
             let existingManagers = try await NETransparentProxyManager.loadAllFromPreferences()
+            try Task.checkCancellation()
             let manager = matchingManager(in: existingManagers) ?? NETransparentProxyManager()
             if manager.connection.status != .disconnected && manager.connection.status != .invalid {
                 manager.connection.stopVPNTunnel()
@@ -183,56 +423,95 @@ public final class NetworkExtensionController: @unchecked Sendable {
             manager.localizedDescription = "Clash Verge"
             manager.isEnabled = true
             try await manager.saveToPreferences()
+            configuredManager = manager
+            try Task.checkCancellation()
             try await manager.loadFromPreferences()
+            try Task.checkCancellation()
             try manager.connection.startVPNTunnel()
+            startedConnection = true
+            startedManager = manager
             try await waitForConnection(manager)
-            report(.active)
+            report(.active, generation: generation)
             ExtensionAppLog.info("Network Extension transparent proxy active on \(configuration.proxyHost):\(configuration.proxyPort).")
-        } catch let error as NetworkExtensionError {
-            await stopPartialConnection()
-            report(Self.state(for: error))
-            throw error
         } catch {
-            let mapped = Self.mapActivationError(error)
-            await stopPartialConnection()
-            report(Self.state(for: mapped))
+            // Only clean up a connection created by this start attempt. A pre-existing
+            // active tunnel must not be torn down when activation/validation fails early.
+            if startedConnection, let startedManager {
+                await stopPartialConnection(manager: startedManager)
+            }
+            if let manager = startedManager ?? configuredManager {
+                await clearStoredCredentialsIfNeeded(manager: manager)
+            }
+            let mapped: NetworkExtensionError
+            if let networkError = error as? NetworkExtensionError {
+                mapped = networkError
+            } else {
+                mapped = Self.mapActivationError(error)
+            }
+            report(Self.state(for: mapped), generation: generation)
             throw mapped
         }
     }
 
-    /// Stops the transparent proxy connection. The saved configuration stays in place for
-    /// faster subsequent starts and can be managed by the user in System Settings.
-    public func stop() async {
+    /// Stops the transparent proxy connection and returns the final reported state.
+    /// The saved configuration stays in place for faster subsequent starts and can be
+    /// managed by the user in System Settings.
+    @discardableResult
+    public func stop() async -> NetworkExtensionState {
+        await lifecycleLock.acquire()
+        let generation = beginOperation()
+        defer {
+            endOperation()
+            lifecycleLock.release()
+        }
         do {
             let managers = try await NETransparentProxyManager.loadAllFromPreferences()
-            for manager in managers where matchingManager(in: [manager]) != nil {
-                if manager.connection.status != .disconnected && manager.connection.status != .invalid {
+            for manager in managers where isMatchingManager(manager) {
+                let status = manager.connection.status
+                if status != .disconnected && status != .invalid {
                     manager.connection.stopVPNTunnel()
                     guard try await waitForDisconnect(manager) else {
                         throw NetworkExtensionError.disconnectTimedOut
                     }
                 }
+                await clearStoredCredentialsIfNeeded(manager: manager)
             }
-            report(.inactive)
+            report(.inactive, generation: generation)
+            return .inactive
         } catch {
             ExtensionAppLog.warning("Failed to stop Network Extension: \(error.localizedDescription)")
-            report(.failed(error.localizedDescription))
+            if let managers = try? await NETransparentProxyManager.loadAllFromPreferences() {
+                for manager in managers where isMatchingManager(manager) {
+                    await clearStoredCredentialsIfNeeded(manager: manager)
+                }
+            }
+            let state: NetworkExtensionState
+            if let networkError = error as? NetworkExtensionError {
+                state = Self.state(for: networkError)
+            } else {
+                state = .failed(error.localizedDescription)
+            }
+            report(state, generation: generation)
+            return state
         }
     }
 
     // MARK: - Helpers
 
+    private func isMatchingManager(_ manager: NETransparentProxyManager) -> Bool {
+        (manager.protocolConfiguration as? NETunnelProviderProtocol)?.providerBundleIdentifier
+            == extensionBundleIdentifier
+    }
+
     private func matchingManager(in managers: [NETransparentProxyManager]) -> NETransparentProxyManager? {
-        managers.first { manager in
-            (manager.protocolConfiguration as? NETunnelProviderProtocol)?.providerBundleIdentifier
-                == extensionBundleIdentifier
-        }
+        managers.first { isMatchingManager($0) }
     }
 
     private func waitForConnection(_ manager: NETransparentProxyManager) async throws {
         let started = Date()
         let deadline = started.addingTimeInterval(Self.connectionTimeout)
         while Date() < deadline {
+            if Task.isCancelled { throw CancellationError() }
             switch manager.connection.status {
             case .connected:
                 return
@@ -250,16 +529,34 @@ public final class NetworkExtensionController: @unchecked Sendable {
         throw NetworkExtensionError.connectionTimedOut
     }
 
-    private func stopPartialConnection() async {
+    private func stopPartialConnection(manager: NETransparentProxyManager) async {
+        let stopped = await Self.stopStartedConnection(
+            status: { manager.connection.status },
+            stop: { manager.connection.stopVPNTunnel() },
+            timeout: Self.disconnectTimeout,
+            gracePeriod: 1.0
+        )
+        if stopped {
+            ExtensionAppLog.info("Stopped partially started Network Extension connection.")
+        }
+    }
+
+    /// Persisted `NETunnelProviderProtocol.providerConfiguration` must not keep
+    /// plaintext proxy credentials after the tunnel is stopped. The next start
+    /// rebuilds the configuration from the current runtime settings.
+    private func clearStoredCredentialsIfNeeded(manager: NETransparentProxyManager) async {
+        guard let proto = manager.protocolConfiguration as? NETunnelProviderProtocol,
+              let values = proto.providerConfiguration,
+              values["proxyUsername"] != nil || values["proxyPassword"] != nil else { return }
+        let sanitized = Self.sanitizedProviderConfiguration(values)
+        proto.providerConfiguration = sanitized
+        manager.protocolConfiguration = proto
         do {
-            let managers = try await NETransparentProxyManager.loadAllFromPreferences()
-            if let manager = matchingManager(in: managers),
-               manager.connection.status != .disconnected && manager.connection.status != .invalid {
-                manager.connection.stopVPNTunnel()
-                _ = try? await waitForDisconnect(manager)
-            }
+            try await manager.saveToPreferences()
+            try? await manager.loadFromPreferences()
+            ExtensionAppLog.info("Cleared stored transparent proxy credentials.")
         } catch {
-            // Best-effort cleanup for a failed start.
+            ExtensionAppLog.warning("Failed to clear stored transparent proxy credentials: \(error.localizedDescription)")
         }
     }
 
@@ -268,39 +565,55 @@ public final class NetworkExtensionController: @unchecked Sendable {
         while Date() < deadline {
             let status = manager.connection.status
             if status == .disconnected || status == .invalid { return true }
+            if Task.isCancelled { break }
             try? await Task.sleep(nanoseconds: 100_000_000)
         }
         let status = manager.connection.status
         return status == .disconnected || status == .invalid
     }
 
-
-    private func report(_ state: NetworkExtensionState) {
-        stateHandler?(state)
-    }
-
-    public func refreshState() async -> NetworkExtensionState {
-        let state = await currentState()
-        report(state)
-        return state
-    }
-
     static func mapActivationError(_ error: Error) -> NetworkExtensionError {
         if let error = error as? NetworkExtensionError { return error }
-        let nsError = error as NSError
-        guard nsError.domain == OSSystemExtensionErrorDomain else {
+        let code: OSSystemExtensionError.Code?
+        if let extensionError = error as? OSSystemExtensionError {
+            code = extensionError.code
+        } else {
+            let nsError = error as NSError
+            if nsError.domain == OSSystemExtensionErrorDomain || nsError.domain == OSSystemExtensionError.errorDomain {
+                code = OSSystemExtensionError.Code(rawValue: nsError.code)
+            } else {
+                code = nil
+            }
+        }
+        guard let code else {
             return .activationFailed(error.localizedDescription)
         }
-        switch nsError.code {
-        case 2: return .missingEntitlement
-        case 3: return .unsupportedBundleLocation
-        case 4: return .extensionNotFound
-        case 8, 9: return .invalidSignature
-        case 10: return .forbiddenByPolicy
-        case 11, 12: return .activationFailed(nsError.localizedDescription)
-        case 13: return .needsApproval
-        default: return .activationFailed(nsError.localizedDescription)
+        switch code {
+        case .missingEntitlement:
+            return .missingEntitlement
+        case .unsupportedParentBundleLocation:
+            return .unsupportedBundleLocation
+        case .extensionNotFound:
+            return .extensionNotFound
+        case .codeSignatureInvalid, .validationFailed:
+            return .invalidSignature
+        case .forbiddenBySystemPolicy:
+            return .forbiddenByPolicy
+        case .authorizationRequired:
+            return .needsApproval
+        case .requestCanceled, .requestSuperseded:
+            return .activationFailed(error.localizedDescription)
+        case .extensionMissingIdentifier, .duplicateExtensionIdentifer, .unknownExtensionCategory, .unknown:
+            return .activationFailed(error.localizedDescription)
+        @unknown default:
+            return .activationFailed(error.localizedDescription)
         }
+    }
+
+    /// Chooses the failure for an activation request timeout. A plain hang is never
+    /// reported as awaiting user approval; only an explicit approval callback qualifies.
+    static func timeoutError(awaitingApproval: Bool) -> NetworkExtensionError {
+        awaitingApproval ? .needsApproval : .activationTimedOut
     }
 
     public static func state(for error: NetworkExtensionError) -> NetworkExtensionState {
@@ -332,34 +645,59 @@ private final class SystemExtensionActivator: NSObject, OSSystemExtensionRequest
     private var continuation: CheckedContinuation<OSSystemExtensionRequest.Result, Error>?
     private var timeoutWorkItem: DispatchWorkItem?
     private var selfReference: SystemExtensionActivator?
+    private var awaitingApproval = false
+    private let onNeedsApproval: @Sendable () -> Void
     private let callbackQueue = DispatchQueue(label: "io.github.clash-verge-rev.system-extension-activation")
+
+    private init(onNeedsApproval: @escaping @Sendable () -> Void) {
+        self.onNeedsApproval = onNeedsApproval
+    }
 
     static func activate(
         identifier: String,
-        timeout: TimeInterval
+        timeout: TimeInterval,
+        onNeedsApproval: @escaping @Sendable () -> Void = {}
     ) async throws -> OSSystemExtensionRequest.Result {
-        let activator = SystemExtensionActivator()
-        return try await withCheckedThrowingContinuation { continuation in
-            activator.lock.lock()
-            activator.continuation = continuation
-            activator.selfReference = activator
-            activator.lock.unlock()
+        let activator = SystemExtensionActivator(onNeedsApproval: onNeedsApproval)
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                activator.lock.lock()
+                activator.continuation = continuation
+                activator.selfReference = activator
+                activator.lock.unlock()
 
-            let request = OSSystemExtensionRequest.activationRequest(
-                forExtensionWithIdentifier: identifier,
-                queue: activator.callbackQueue
-            )
-            request.delegate = activator
-            OSSystemExtensionManager.shared.submitRequest(request)
+                if Task.isCancelled {
+                    activator.finish(.failure(CancellationError()))
+                    return
+                }
+                let request = OSSystemExtensionRequest.activationRequest(
+                    forExtensionWithIdentifier: identifier,
+                    queue: activator.callbackQueue
+                )
+                request.delegate = activator
+                OSSystemExtensionManager.shared.submitRequest(request)
 
-            let timeoutItem = DispatchWorkItem { [weak activator] in
-                guard let activator else { return }
-                activator.finish(.failure(NetworkExtensionError.needsApproval))
+                let timeoutItem = DispatchWorkItem { [weak activator] in
+                    guard let activator else { return }
+                    activator.lock.lock()
+                    let awaiting = activator.awaitingApproval
+                    activator.lock.unlock()
+                    // Only report needsApproval when the delegate explicitly told us the
+                    // system is waiting for the user; a plain timeout is not an approval prompt.
+                    activator.finish(.failure(NetworkExtensionController.timeoutError(awaitingApproval: awaiting)))
+                }
+                activator.lock.lock()
+                if activator.continuation == nil {
+                    activator.lock.unlock()
+                    timeoutItem.cancel()
+                    return
+                }
+                activator.timeoutWorkItem = timeoutItem
+                activator.lock.unlock()
+                activator.callbackQueue.asyncAfter(deadline: .now() + timeout, execute: timeoutItem)
             }
-            activator.lock.lock()
-            activator.timeoutWorkItem = timeoutItem
-            activator.lock.unlock()
-            activator.callbackQueue.asyncAfter(deadline: .now() + timeout, execute: timeoutItem)
+        } onCancel: {
+            activator.finish(.failure(CancellationError()))
         }
     }
 
@@ -373,6 +711,7 @@ private final class SystemExtensionActivator: NSObject, OSSystemExtensionRequest
         timeoutWorkItem?.cancel()
         timeoutWorkItem = nil
         selfReference = nil
+        awaitingApproval = false
         lock.unlock()
         continuation.resume(with: result)
     }
@@ -386,9 +725,16 @@ private final class SystemExtensionActivator: NSObject, OSSystemExtensionRequest
     }
 
     func requestNeedsUserApproval(_ request: OSSystemExtensionRequest) {
-        // Fail promptly so the app can point the user to System Settings. The request
-        // remains with the system and the extension becomes usable once approved.
-        finish(.failure(NetworkExtensionError.needsApproval))
+        // Per the SDK the request stays pending until the user approves; keep the delegate
+        // alive and the continuation pending while reporting the approval state.
+        lock.lock()
+        let active = continuation != nil
+        let shouldNotify = active && !awaitingApproval
+        if active { awaitingApproval = true }
+        lock.unlock()
+        if shouldNotify {
+            onNeedsApproval()
+        }
     }
 
     func request(_ request: OSSystemExtensionRequest, didFailWithError error: Error) {

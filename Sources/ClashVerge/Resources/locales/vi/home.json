@@ -31,13 +31,12 @@
       "status": {
         "systemProxyEnabled": "Đã bật proxy hệ thống",
         "systemProxyDisabled": "Đã tắt proxy hệ thống",
-        "tunModeServiceRequired": "Chế độ TUN cần dịch vụ hệ thống",
         "tunModeEnabled": "Đã bật chế độ TUN",
         "tunModeDisabled": "Đã tắt chế độ TUN"
       },
       "tooltips": {
         "systemProxy": "Thông tin proxy hệ thống",
-        "tunMode": "Thông tin chặn bắt của chế độ TUN"
+        "tunMode": "Chế độ TUN proxy trong suốt lưu lượng TCP, UDP và DNS qua Network Extension của macOS"
       }
     },
     "clashInfo": {
@@ -64,10 +63,7 @@
       },
       "badges": {
         "notRunning": "Core chưa chạy",
-        "adminMode": "Chế độ quản trị viên",
-        "serviceMode": "Chế độ dịch vụ",
-        "sidecarMode": "Chế độ người dùng",
-        "adminServiceMode": "Chế độ quản trị + dịch vụ"
+        "sidecarMode": "Chế độ người dùng"
       }
     },
     "ipInfo": {

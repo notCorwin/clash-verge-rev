@@ -29,6 +29,17 @@
     "more": "More actions",
     "discard": "Discard Changes"
   },
+  "deepLink": {
+    "confirmTitle": "Import subscription from external link?",
+    "confirmHint": "Importing will download the subscription and add it to Profiles. It will not be applied automatically.",
+    "invalidTitle": "Invalid link",
+    "invalidMessage": "This external link does not contain a valid HTTP(S) subscription URL.",
+    "source": "Link",
+    "action": "Action",
+    "targetHost": "Host",
+    "targetURL": "Subscription URL",
+    "name": "Name"
+  },
   "core": {
     "missing": {
       "title": "Mihomo core not found",
@@ -234,7 +245,8 @@
     "noUrlForQR": "Local profiles do not have a subscription URL.",
     "saved": "Profile saved",
     "saveFailed": "Could not save the profile",
-    "updateFailed": "{{count}} profile update(s) failed"
+    "updateFailed": "{{count}} profile update(s) failed",
+    "providerUpdateFailedCount": "{{count}} provider update(s) failed"
   },
   "connections": {
     "search": "Search host, rule, chain or process",
@@ -332,9 +344,7 @@
     "system": {
       "proxySettings": "System Proxy Settings",
       "tunSettings": "TUN Settings",
-      "proxyMode": "Proxy Mode",
-      "bypass": "Bypass",
-      "usePac": "PAC Mode"
+      "bypass": "Bypass"
     },
     "clash": {
       "dnsEditor": "DNS Overwrite",
@@ -344,7 +354,6 @@
       "core": "Clash Core",
       "networkInterfaces": "Network Interfaces",
       "tunnels": "Tunnel Management",
-      "tunnelsTitle": "Tunnels (YAML)",
       "tunnelsHint": "Edit the tunnels sequence that is merged into the runtime configuration.",
       "updateGeo": "Update GeoData"
     },
@@ -387,7 +396,7 @@
       "diagnosticsCopied": "Diagnostic report copied to clipboard",
       "copied": "Copied to clipboard",
       "lightweightTitle": "Lightweight Mode",
-      "lightweightDescription": "Closing the window keeps Clash Verge running in the menu bar with the core active.",
+      "lightweightDescription": "When enabled, closing the main window hides the Dock icon after a delay and keeps Clash Verge running in the menu bar. The core keeps running either way. Off by default.",
       "backupRestored": "Backup restored. Reloading configuration…",
       "backupCreated": "Backup created",
       "webdavUploaded": "Backup uploaded to WebDAV",
@@ -415,13 +424,9 @@
       "layoutColumns": "Proxy grid columns (0 = auto)",
       "hotkeyEnable": "Enable global hotkeys",
       "hotkeyHint": "Global hotkeys are available from the menu bar or the app menu. Use the shortcuts shown in the app menu.",
-      "tunSettings": "TUN Settings",
       "proxyHost": "Proxy Host",
       "useDefaultBypass": "Always use default bypass",
       "bypass": "Bypass domains",
-      "usePac": "PAC Mode",
-      "guard": "Proxy Guard",
-      "guardDuration": "Guard interval (seconds)",
       "webUIList": "Web UI URLs",
       "webUIHint": "One URL per line. %host, %port and %secret are replaced with controller values.",
       "controllerEnable": "Enable External Controller",
@@ -433,7 +438,6 @@
       "portMixed": "Mixed Port",
       "portSocks": "SOCKS Port",
       "portHTTP": "HTTP Port",
-      "portRedir": "Redir Port",
       "enabled": "Enabled",
       "tunnelEmpty": "No tunnels configured",
       "colorInvalid": "Enter a color like #2F7BF6",
@@ -457,7 +461,20 @@
       "networkExtensionStateFailed": "Unavailable",
       "networkExtensionHint": "TUN mode uses a macOS Network Extension transparent proxy instead of a root helper or mihomo TUN device. The bundled system extension forwards TCP, UDP and DNS flows to the local mihomo core; ICMP is not intercepted. On first use, approve Clash Verge in System Settings → General → Login Items & Extensions → Network Extensions. Bypass rules follow the system proxy bypass list.",
       "openNetworkExtensionSettings": "Open Network Extensions Settings",
-      "networkExtensionDNSActive": "Mihomo DNS listener on 127.0.0.1:%d (when DNS is enabled)"
+      "networkExtensionDNSActive": "Mihomo DNS listener active on 127.0.0.1:{{port}}",
+      "networkExtensionDNSInactive": "Mihomo DNS listener is not active. It starts on 127.0.0.1:{{port}} when TUN is running with DNS enabled.",
+      "networkExtensionErrorInvalidConfiguration": "The Network Extension configuration is invalid.",
+      "networkExtensionErrorNeedsApproval": "Clash Verge needs to be approved in System Settings → General → Login Items & Extensions → Network Extensions, then enable TUN Mode again.",
+      "networkExtensionErrorMissingEntitlement": "This build is not authorized to use Network Extension. Sign the app and its network extension with the Network Extension entitlement and matching provisioning profiles.",
+      "networkExtensionErrorUnsupportedBundleLocation": "Move Clash Verge to /Applications before enabling TUN Mode so macOS can install the network extension.",
+      "networkExtensionErrorExtensionNotFound": "The bundled network extension is missing. Rebuild the app with the network extension target.",
+      "networkExtensionErrorInvalidSignature": "The network extension signature is invalid or its provisioning profile does not match.",
+      "networkExtensionErrorForbiddenByPolicy": "macOS policy does not allow this network extension to be activated.",
+      "networkExtensionErrorActivationRequiresReboot": "The network extension will become available after the next restart.",
+      "networkExtensionErrorActivationTimedOut": "The network extension activation request timed out.",
+      "networkExtensionErrorActivationFailed": "Could not activate the network extension: {{message}}",
+      "networkExtensionErrorConnectionTimedOut": "The network extension did not become active in time.",
+      "networkExtensionErrorDisconnectTimedOut": "The network extension did not stop in time."
     }
   }
 }

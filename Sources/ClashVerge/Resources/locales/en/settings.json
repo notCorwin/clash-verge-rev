@@ -12,7 +12,7 @@
     "system": {
       "title": "System Setting",
       "toggles": {
-        "tunMode": "Tun Mode",
+        "tunMode": "TUN Mode",
         "systemProxy": "System Proxy"
       },
       "tooltips": {
@@ -24,30 +24,19 @@
       },
       "notifications": {
         "tunMode": {
-          "autoDisabled": "TUN Mode was disabled because the Network Extension is unavailable",
-          "autoDisableFailed": "Failed to disable TUN Mode automatically"
+          "autoDisabled": "TUN mode was disabled because the Network Extension is unavailable or not approved"
         }
       }
     },
     "proxyControl": {
       "tooltips": {
         "systemProxy": "Enable to modify the operating system's proxy settings. If enabling fails, modify the operating system's proxy settings manually",
-        "tunMode": "TUN (Network Extension) mode: transparently captures system TCP/UDP/DNS traffic through a macOS system extension, without a root helper or mihomo TUN device.",
-        "tunUnavailable": "TUN mode needs the Clash Verge Network Extension approved in System Settings → General → Login Items & Extensions → Network Extensions."
-      },
-      "actions": {
-        "installService": "Install Service",
-        "uninstallService": "Uninstall Service",
-        "switchToServiceMode": "Switch to service mode"
+        "tunMode": "TUN (Network Extension) mode: transparently proxies TCP, UDP, and DNS traffic through a macOS system extension, without a root helper or mihomo TUN device.",
+        "tunUnavailable": "TUN mode and System Proxy can't be active at the same time. Turn off the other one first; TUN mode also requires a signed build and approval of the Network Extension in System Settings → General → Login Items & Extensions → Network Extensions."
       },
       "fields": {
         "systemProxy": "System Proxy",
-        "tunMode": "Tun Mode"
-      },
-      "messages": {
-        "installedCheckProxy": "The service is installed and the core is running through it. Check the system proxy switch and make your change again if it did not take.",
-        "installedCoreNotOnService": "The service is installed, but the core is not running through it. Check the core and try again.",
-        "installedProxyRestored": "The service is installed, the core is running through it, and your system proxy change has been applied."
+        "tunMode": "TUN Mode"
       }
     },
     "externalController": {
@@ -244,8 +233,6 @@
           "proxyGroupsDisplayMode": "Proxy Groups Display Mode",
           "showOutboundModesInline": "Show Outbound Modes Inline",
           "commonTrayIcon": "Common Tray Icon",
-          "systemProxyTrayIcon": "System Proxy Tray Icon",
-          "tunTrayIcon": "Tun Tray Icon",
           "enableTrayIcon": "Enable Tray Icon",
           "enableTraySpeed": "Enable Tray Speed",
           "pauseRenderTrafficStatsOnBlur": "Pause rendering traffic statistics when blurred"
@@ -281,8 +268,7 @@
       "fields": {
         "mixed": "Mixed Port",
         "socks": "Socks Port",
-        "http": "Http(s) Port",
-        "redir": "Redir Port"
+        "http": "Http(s) Port"
       },
       "actions": {
         "random": "Random Port"
@@ -460,34 +446,15 @@
       }
     },
     "sysproxy": {
-      "title": "System Proxy Setting",
       "fieldsets": {
         "currentStatus": "Current System Proxy"
       },
       "fields": {
-        "enableStatus": "Enable Status:",
         "serverAddr": "Server Addr: ",
-        "pacUrl": "PAC URL: ",
-        "proxyHost": "Proxy Host",
-        "usePacMode": "Use PAC Mode",
-        "proxyGuard": "Proxy Guard",
-        "guardDuration": "Guard Duration",
-        "alwaysUseDefaultBypass": "Always use Default Bypass",
-        "enableBypassCheck": "Validate Proxy Bypass Format",
-        "proxyBypass": "Proxy Bypass Settings: ",
-        "bypass": "Bypass: ",
-        "pacScriptContent": "PAC Script Content"
-      },
-      "tooltips": {
-        "proxyGuard": "Enable to prevent other software from modifying the operating system's proxy settings"
+        "proxyBypass": "Proxy Bypass Settings: "
       },
       "messages": {
-        "durationTooShort": "Proxy Daemon Duration Cannot be Less than 1 Second",
-        "invalidBypass": "Invalid Bypass Format",
         "invalidProxyHost": "Invalid Proxy Host Format"
-      },
-      "actions": {
-        "editPac": "Edit PAC"
       }
     },
     "tailscale": {
@@ -529,7 +496,6 @@
       "routes": "Additional device or subnet CIDRs",
       "acceptRoutes": "Accept advertised subnet routes for the listed destinations",
       "mode": "Private routing requires Rule mode. Global and Direct skip these rules.",
-      "tunHint": "Only traffic captured by Mihomo is routed. Enable TUN for apps and private addresses that bypass the system proxy. If this installs the service, save here again to sign in.",
       "conflict": "These ranges overlap local interfaces. Check for another VPN or the Tailscale app before continuing.",
       "override": "Use these routes",
       "starting": "Configuration saved. Starting Tailscale…",
@@ -539,29 +505,6 @@
       "approval": "Waiting for device approval by the network administrator.",
       "authorized": "Signed in. Waiting for Tailscale to finish connecting.",
       "unknown": "Connection unconfirmed. Check the core logs and test a device on your network."
-    },
-    "tun": {
-      "title": "Tun Mode",
-      "fields": {
-        "stack": "Tun Stack",
-        "device": "Device Name",
-        "autoRoute": "Auto Route",
-        "routeExcludeAddress": "Route Exclude Address",
-        "strictRoute": "Strict Route",
-        "autoDetectInterface": "Auto Detect Interface",
-        "dnsHijack": "DNS Hijack",
-        "dnsMode": "DNS Mode",
-        "mtu": "Max Transmission Unit"
-      },
-      "tooltips": {
-        "dnsHijack": "Please use , to separate multiple DNS servers",
-        "dnsMode": "On macOS, Auto uses native when Fake-IP DNS is enabled. hijack requires Strict Route on Windows or Auto Redirect on Linux"
-      },
-      "messages": {
-        "applied": "Settings Applied",
-        "invalidRouteExcludeAddress": "Please enter a valid CIDR block",
-        "routeExcludeAddressHint": "Only IPv4/IPv6 CIDR is supported, such as 192.168.0.0/16 or fd00::/8"
-      }
     },
     "dns": {
       "dialog": {
@@ -692,7 +635,6 @@
         "global": "Global Mode",
         "openOrCloseDashboard": "Open/Close Dashboard",
         "toggleSystemProxy": "Enable/Disable System Proxy",
-        "toggleTunMode": "Enable/Disable Tun Mode",
         "entryLightweightMode": "Entry Lightweight Mode",
         "direct": "Direct Mode",
         "reactivateProfiles": "Reactivate Profiles"
@@ -713,23 +655,11 @@
         "modeUpdateFailed": "Failed to change proxy mode",
         "restartFailed": "Failed to restart the core",
         "startFailed": "Failed to start the core",
-        "serviceCoreStopped": "The service's core stopped unexpectedly",
         "stopFailed": "Failed to stop the core"
       },
-      "clashService": {
-        "installFailed": "Failed to install the service",
-        "uninstallFailed": "Failed to uninstall the service",
-        "reinstallFailed": "Failed to reinstall the service",
-        "repairFailed": "Failed to repair the service",
-        "sidecarFailed": "Failed to continue with Sidecar",
-        "coreAlreadyRunning": "Cannot start the core: a core process is already running. Close the related app or stop the leftover process, then retry. If the problem persists, restart your computer."
-      },
       "sysproxy": {
-        "privilegeRequired": "Cannot set the system proxy: macOS refused the change for lack of privileges. Install the Clash Verge service; an administrator can also turn off the administrator-password requirement for system-wide settings, in the advanced options of System Settings → Privacy & Security.",
         "directFallback": "Failed to set the system proxy; traffic has been switched back to a direct connection.",
-        "guardStopped": "The system proxy guard stopped after failing several times running. The system proxy is no longer being kept in place.",
-        "sidecarWhileServiceReady": "The system proxy could not be set because the core is still running as a Sidecar, although the Clash Verge service is ready. Restart the core to switch to service mode.",
-        "coreNotReady": "The system proxy could not be enabled because the core is not running. Start the core (or install/repair the Clash Verge service) and try again."
+        "coreNotReady": "The system proxy could not be enabled because the core is not ready. Wait a moment and try again, or check the core configuration."
       }
     },
     "notifications": {
@@ -742,14 +672,6 @@
         "coreFallback": "Mihomo Alpha is no longer bundled with the app, so the core was switched back to Mihomo. Select it again in the Clash Core settings to download it.",
         "geoDataUpdated": "GeoData Updated"
       },
-      "clashService": {
-        "appDataNotOwned": "The service refused to start the core because, on disk, the app data folder is not owned by your account (common when the home folder is on an external drive). Repairing the service will not fix this. Run this command in a terminal, then restart the app:",
-        "installSuccess": "Service Installed Successfully",
-        "permissionWritableReason": "Ordinary accounts can modify the core files or a parent folder, so the service refused to run the core with elevated privileges.",
-        "permissionRejectedReason": "The service could not confirm that the core files and folders are safe to run with elevated privileges.",
-        "sidecarFallback": "The service could not start the core. Switched to Sidecar mode; the service remains unavailable.",
-        "uninstallSuccess": "Service Uninstalled Successfully"
-      },
       "updater": {
         "withClashProxySuccess": "Update with Clash proxy successfully",
         "withClashProxyFailed": "Update failed even with Clash proxy"
@@ -760,10 +682,6 @@
     "clash": {
       "stopping": "Stopping Core...",
       "restarting": "Restarting Core..."
-    },
-    "clashService": {
-      "installing": "Installing Service...",
-      "uninstalling": "Uninstalling Service..."
     }
   },
   "search": {

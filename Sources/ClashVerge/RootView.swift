@@ -1,11 +1,27 @@
 import AppKit
+import Foundation
 import SwiftUI
 import ClashVergeCore
 
 struct RootView: View {
     @EnvironmentObject private var model: AppModel
     @EnvironmentObject private var l10n: Localization
+    @Environment(\.openWindow) private var openWindow
+    @ObservedObject private var lifecycle = AppLifecycleState.shared
     @State private var columnVisibility: NavigationSplitViewVisibility = .all
+
+    private var isRTL: Bool {
+        l10n.language == "ar" || l10n.language == "fa"
+    }
+
+    private var localeIdentifier: String {
+        switch l10n.language {
+        case "zh": return "zh-Hans"
+        case "zhtw": return "zh-Hant"
+        case "jp": return "ja"
+        default: return l10n.language
+        }
+    }
 
     var body: some View {
         NavigationSplitView(columnVisibility: $columnVisibility) {
@@ -36,7 +52,8 @@ struct RootView: View {
                             Image(systemName: "stop.fill")
                         }
                         .help(l10n.t("native.core.stop"))
-                        .disabled(model.isCoreBusy || model.isApplyingConfig)
+                        .accessibilityLabel(Text(l10n.t("native.core.stop")))
+                        .disabled(model.isCoreBusy || model.isApplyingConfig || lifecycle.isTerminating)
                     }
                     Button {
                         Task { _ = await model.restartCore() }
@@ -44,7 +61,8 @@ struct RootView: View {
                         Image(systemName: "arrow.clockwise")
                     }
                     .help(l10n.t("native.core.restart"))
-                    .disabled(model.currentProfile == nil || model.isCoreBusy || model.isApplyingConfig)
+                    .accessibilityLabel(Text(l10n.t("native.core.restart")))
+                    .disabled(model.currentProfile == nil || model.isCoreBusy || model.isApplyingConfig || lifecycle.isTerminating)
                 }
             }
             .navigationTitle("")
@@ -53,7 +71,7 @@ struct RootView: View {
                     if window.identifier?.rawValue != "clashVergeMainWindow" {
                         window.identifier = NSUserInterfaceItemIdentifier("clashVergeMainWindow")
                         window.tabbingMode = .disallowed
-                        window.minSize = NSSize(width: 1080, height: 700)
+                        window.minSize = AppWindowMetrics.minSize
                         window.title = "Clash Verge"
                         window.isReleasedWhenClosed = false
                     }
@@ -61,10 +79,14 @@ struct RootView: View {
             )
         }
         .navigationSplitViewStyle(.balanced)
-        .frame(minWidth: 1080, minHeight: 700)
+        .frame(minWidth: AppWindowMetrics.minWidth, minHeight: AppWindowMetrics.minHeight)
         .tint(Color.vergeAccent)
         .preferredColorScheme(model.verge.themeMode.colorScheme)
+        .environment(\.layoutDirection, isRTL ? .rightToLeft : .leftToRight)
+        .environment(\.locale, Locale(identifier: localeIdentifier))
+        .disabled(lifecycle.isTerminating)
         .onAppear {
+            MainWindowPresenter.register(openWindow)
             if model.verge.collapseNavbar { columnVisibility = .detailOnly }
             model.bootstrapInBackground()
         }
@@ -95,6 +117,7 @@ struct RootView: View {
 struct SidebarView: View {
     @EnvironmentObject private var model: AppModel
     @EnvironmentObject private var l10n: Localization
+    @ObservedObject private var lifecycle = AppLifecycleState.shared
 
     var body: some View {
         VStack(spacing: 0) {
@@ -131,7 +154,10 @@ struct SidebarView: View {
                     icon: "network",
                     title: l10n.t("native.home.systemProxy"),
                     isOn: model.verge.enableSystemProxy,
-                    isLoading: model.isApplyingConfig
+                    isLoading: model.isApplyingConfig,
+                    isDisabled: (!model.isCoreRunning && !model.verge.enableSystemProxy)
+                        || model.isCoreBusy
+                        || lifecycle.isTerminating
                 ) {
                     Task { await model.setSystemProxy(!model.verge.enableSystemProxy) }
                 }
@@ -139,7 +165,10 @@ struct SidebarView: View {
                     icon: "lock.shield",
                     title: l10n.t("native.home.tunMode"),
                     isOn: model.verge.enableTunMode,
-                    isLoading: model.isCoreBusy || model.isApplyingConfig
+                    isLoading: model.isCoreBusy || model.isApplyingConfig,
+                    isDisabled: (!model.isCoreRunning && !model.verge.enableTunMode)
+                        || model.currentProfile == nil
+                        || lifecycle.isTerminating
                 ) {
                     Task { await model.setTunMode(!model.verge.enableTunMode) }
                 }
@@ -160,11 +189,13 @@ struct SidebarView: View {
                 .frame(width: 34, height: 34)
                 .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
                 .shadow(color: .black.opacity(0.12), radius: 4, x: 0, y: 2)
+                .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 2) {
                 Text("Clash Verge")
                     .font(.system(size: 14.5, weight: .bold, design: .rounded))
                 HStack(spacing: 5) {
                     CoreStatusDot(state: model.coreStatus, size: 6)
+                        .accessibilityHidden(true)
                     Text(coreSubtitle)
                         .font(.system(size: 10.5, weight: .medium))
                         .foregroundStyle(Color.vergeTextSecondary)
@@ -173,6 +204,7 @@ struct SidebarView: View {
             }
             Spacer(minLength: 0)
         }
+        .accessibilityElement(children: .combine)
     }
 
     private var coreSubtitle: String {
@@ -193,6 +225,7 @@ struct SidebarToggleTile: View {
     let title: String
     let isOn: Bool
     var isLoading: Bool = false
+    var isDisabled: Bool = false
     let action: () -> Void
 
     var body: some View {
@@ -202,6 +235,7 @@ struct SidebarToggleTile: View {
                     .font(.system(size: 12, weight: .medium))
                     .foregroundStyle(isOn ? Color.vergeAccent : Color.vergeTextSecondary)
                     .frame(width: 18)
+                    .accessibilityHidden(true)
                 Text(title)
                     .font(.system(size: 12, weight: .medium))
                     .foregroundStyle(Color.primary.opacity(0.88))
@@ -227,8 +261,8 @@ struct SidebarToggleTile: View {
             .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
         }
         .buttonStyle(.plain)
-        .disabled(isLoading)
-        .opacity(isLoading ? 0.7 : 1)
+        .disabled(isLoading || isDisabled)
+        .opacity(isLoading || isDisabled ? 0.7 : 1)
         .accessibilityLabel(title)
         .accessibilityValue(tileL10n.t(isOn ? "shared.statuses.enabled" : "shared.statuses.disabled"))
         .accessibilityAddTraits(.isButton)
@@ -240,6 +274,7 @@ struct SidebarToggleTile: View {
 struct CoreToolbarStatus: View {
     @EnvironmentObject private var model: AppModel
     @EnvironmentObject private var l10n: Localization
+    @ObservedObject private var lifecycle = AppLifecycleState.shared
 
     var body: some View {
         Button {
@@ -254,6 +289,7 @@ struct CoreToolbarStatus: View {
         } label: {
             HStack(spacing: 6) {
                 CoreStatusDot(state: model.coreStatus, size: 7)
+                    .accessibilityHidden(true)
                 Text(statusText)
                     .font(.system(size: 12, weight: .medium))
                     .monospacedDigit()
@@ -264,7 +300,9 @@ struct CoreToolbarStatus: View {
         }
         .buttonStyle(.plain)
         .help(model.isCoreRunning ? l10n.t("native.core.restart") : l10n.t("native.core.start"))
-        .disabled(model.isCoreBusy || model.isApplyingConfig || (model.currentProfile == nil && !model.isCoreRunning))
+        .accessibilityLabel(Text(l10n.t("native.menu.core")))
+        .accessibilityValue(Text(statusText))
+        .disabled(model.isCoreBusy || model.isApplyingConfig || (model.currentProfile == nil && !model.isCoreRunning) || lifecycle.isTerminating)
     }
 
     private var statusText: String {

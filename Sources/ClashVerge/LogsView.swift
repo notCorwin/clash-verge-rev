@@ -1,3 +1,4 @@
+import Combine
 import SwiftUI
 import ClashVergeCore
 
@@ -10,6 +11,8 @@ struct LogsView: View {
     @State private var newestFirst = true
     @State private var searchText = ""
     @State private var showClearConfirm = false
+    @State private var cachedFiltered: [LogRecord] = []
+    @State private var cachedDisplayed: [LogRecord] = []
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -30,6 +33,13 @@ struct LogsView: View {
                 model.showToast(l10n.t("native.logs.cleared"), style: .success, duration: 1.6)
             }
         }
+        .onAppear { rebuildCache() }
+        .onReceive(model.$appLogs) { logs in if source == .app { rebuildCache(records: logs) } }
+        .onReceive(model.$coreLogs) { logs in if source == .core { rebuildCache(records: logs) } }
+        .onChange(of: source) { _ in rebuildCache() }
+        .onChange(of: level) { _ in rebuildCache() }
+        .onChange(of: searchText) { _ in rebuildCache() }
+        .onChange(of: newestFirst) { _ in rebuildCache() }
     }
 
     // MARK: - Header
@@ -44,6 +54,7 @@ struct LogsView: View {
         .labelsHidden()
         .frame(width: 180)
         .help(l10n.t("native.logs.source"))
+        .accessibilityLabel(l10n.t("native.logs.source"))
 
         Menu {
             ForEach(LogLevelFilter.allCases) { option in
@@ -108,7 +119,7 @@ struct LogsView: View {
         VStack(spacing: 0) {
             statusStrip
             Divider().opacity(0.6)
-            if filtered.isEmpty {
+            if cachedFiltered.isEmpty {
                 EmptyStateView(
                     icon: "text.alignleft",
                     title: l10n.t("native.logs.empty"),
@@ -128,7 +139,7 @@ struct LogsView: View {
             Text(l10n.t(source == .app ? "native.logs.sourceApp" : "native.logs.sourceCore"))
                 .font(.system(size: 12, weight: .semibold))
                 .foregroundStyle(Color.primary.opacity(0.86))
-            Text("\(filtered.count) / \(records.count)")
+            Text("\(cachedFiltered.count) / \(records.count)")
                 .font(.system(size: 11.5, weight: .medium, design: .monospaced))
                 .foregroundStyle(Color.vergeTextSecondary)
             if level != .all {
@@ -156,7 +167,7 @@ struct LogsView: View {
         ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 0) {
-                    ForEach(displayed) { record in
+                    ForEach(cachedDisplayed) { record in
                         LogRow(record: record, showCategory: source == .app)
                             .id(record.id)
                         Divider()
@@ -166,11 +177,11 @@ struct LogsView: View {
                 }
                 .padding(.vertical, 2)
             }
-            .onChange(of: filtered.count) { newCount in
+            .onChange(of: cachedFiltered.count) { newCount in
                 guard !newestFirst, newCount > 0 else { return }
                 scrollToNewest(proxy)
             }
-            .onChange(of: displayed.last?.id) { _ in
+            .onChange(of: cachedDisplayed.last?.id) { _ in
                 guard !newestFirst else { return }
                 scrollToNewest(proxy)
             }
@@ -180,7 +191,7 @@ struct LogsView: View {
     }
 
     private func scrollToNewest(_ proxy: ScrollViewProxy) {
-        guard let last = displayed.last else { return }
+        guard let last = cachedDisplayed.last else { return }
         withAnimation(.easeOut(duration: 0.15)) {
             proxy.scrollTo(last.id, anchor: .bottom)
         }
@@ -196,19 +207,17 @@ struct LogsView: View {
         source == .app ? model.appLogs : model.coreLogs
     }
 
-    private var filtered: [LogRecord] {
+    private func rebuildCache(records incomingRecords: [LogRecord]? = nil) {
         let query = trimmedSearch.lowercased()
-        return records.filter { record in
+        let filtered = (incomingRecords ?? records).filter { record in
             guard level.matches(record.level) else { return false }
             guard !query.isEmpty else { return true }
             if record.message.lowercased().contains(query) { return true }
             if record.category.lowercased().contains(query) { return true }
             return record.level.lowercased().contains(query)
         }
-    }
-
-    private var displayed: [LogRecord] {
-        newestFirst ? Array(filtered.reversed()) : filtered
+        cachedFiltered = filtered
+        cachedDisplayed = newestFirst ? Array(filtered.reversed()) : filtered
     }
 
     private var isPaused: Bool {
@@ -248,12 +257,13 @@ private enum LogLevelFilter: String, CaseIterable, Identifiable {
 // MARK: - Row
 
 private struct LogRow: View {
+    @Environment(\.locale) private var locale
     let record: LogRecord
     let showCategory: Bool
 
     var body: some View {
         HStack(alignment: .top, spacing: 10) {
-            Text(Format.logDateTime(record.date))
+            Text(Format.logDateTime(record.date, locale: locale))
                 .font(.system(size: 11, design: .monospaced))
                 .foregroundStyle(Color.vergeTextTertiary)
                 .lineLimit(1)

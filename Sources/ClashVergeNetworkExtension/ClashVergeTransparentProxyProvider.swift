@@ -44,21 +44,32 @@ final class ClashVergeTransparentProxyProvider: NETransparentProxyProvider {
         }
 
         let settings = NETransparentProxyNetworkSettings(tunnelRemoteAddress: "127.0.0.1")
-        settings.includedNetworkRules = [
-            NENetworkRule(
+        let rule: NENetworkRule
+        if #available(macOS 15.0, *) {
+            rule = NENetworkRule(
+                remoteNetworkEndpoint: nil,
+                remotePrefix: 0,
+                localNetworkEndpoint: nil,
+                localPrefix: 0,
+                protocol: .any,
+                direction: .outbound
+            )
+        } else {
+            rule = NENetworkRule(
                 remoteNetwork: nil,
                 remotePrefix: 0,
                 localNetwork: nil,
                 localPrefix: 0,
                 protocol: .any,
                 direction: .outbound
-            ),
-        ]
+            )
+        }
+        settings.includedNetworkRules = [rule]
         try await setTunnelNetworkSettings(settings)
         ExtensionLog.info(
-            "Network Extension started: proxy=\(configuration.proxyHost):\(configuration.proxyPort) "
-                + "dnsPort=\(configuration.dnsPort.map(String.init) ?? "off") "
-                + "excludedPIDs=\(excluded.sorted().map(String.init).joined(separator: ","))"
+            "Network Extension started: proxyPort=\(configuration.proxyPort) "
+                + "dns=\(configuration.dnsPort == nil ? "off" : "on") "
+                + "excludedPIDs=\(excluded.count)"
         )
     }
 
@@ -71,8 +82,23 @@ final class ClashVergeTransparentProxyProvider: NETransparentProxyProvider {
             excludedPIDs.removeAll()
             return values
         }
-        for relay in activeRelays {
-            relay.stop()
+        if !activeRelays.isEmpty {
+            let group = DispatchGroup()
+            for relay in activeRelays {
+                group.enter()
+                relay.stop {
+                    group.leave()
+                }
+            }
+            let timedOut = await withCheckedContinuation { (continuation: CheckedContinuation<Bool, Never>) in
+                DispatchQueue.global(qos: .userInitiated).async {
+                    let result = group.wait(timeout: .now() + 2.0)
+                    continuation.resume(returning: result == .timedOut)
+                }
+            }
+            if timedOut {
+                ExtensionLog.error("Timed out waiting for \(activeRelays.count) relay(s) to stop.")
+            }
         }
         ExtensionLog.info("Network Extension stopped: reason=\(reason.rawValue)")
     }
@@ -109,20 +135,20 @@ final class ClashVergeTransparentProxyProvider: NETransparentProxyProvider {
                 configuration: configuration,
                 mode: .dns(port: port),
                 queue: relayQueue,
-                label: "DNS TCP \(hostname ?? endpoint.host):\(endpoint.port)"
+                label: "DNS TCP"
             )
             register(relay, id: id)
             return true
         }
 
         if matcher.shouldBypass(hostname: hostname, address: endpoint.host, port: endpoint.port) {
-            ExtensionLog.debug("bypassing TCP \(hostname ?? endpoint.host):\(endpoint.port)")
+            ExtensionLog.debug("bypassing TCP flow")
             return false
         }
 
         let addressHost = hostname.flatMap { FlowEndpoint(host: $0, port: endpoint.port)?.host } ?? endpoint.host
         guard let address = SOCKS5.Address(host: addressHost) else {
-            ExtensionLog.error("TCP destination is invalid; passing through: \(addressHost):\(endpoint.port)")
+            ExtensionLog.error("TCP destination is invalid; passing through.")
             return false
         }
         let id = UUID()
@@ -131,7 +157,7 @@ final class ClashVergeTransparentProxyProvider: NETransparentProxyProvider {
             configuration: configuration,
             mode: .socks5(destination: address, port: endpoint.port),
             queue: relayQueue,
-            label: "\(address.description):\(endpoint.port)"
+            label: "TCP"
         )
         register(relay, id: id)
         return true
@@ -140,7 +166,6 @@ final class ClashVergeTransparentProxyProvider: NETransparentProxyProvider {
     private func handleUDPFlow(_ flow: NEAppProxyUDPFlow) -> Bool {
         guard !isStopped, !isExcluded(flow) else { return false }
         guard let configuration = currentConfiguration() else { return false }
-        let hostname = normalizedHostname(flow.remoteHostname)
         let matcher = currentMatcher()
 
         let id = UUID()
@@ -149,7 +174,7 @@ final class ClashVergeTransparentProxyProvider: NETransparentProxyProvider {
             configuration: configuration,
             matcher: matcher,
             queue: relayQueue,
-            label: hostname.map { "\($0) (UDP)" } ?? "UDP flow"
+            label: "UDP"
         )
         register(relay, id: id)
         return true
@@ -176,8 +201,15 @@ final class ClashVergeTransparentProxyProvider: NETransparentProxyProvider {
     }
 
     private func isExcluded(_ flow: NEAppProxyFlow) -> Bool {
-        let pid = CLSourcePIDFromAuditToken(flow.metaData.sourceAppAuditToken)
-        guard pid > 0 else { return false }
+        let token = flow.metaData.sourceAppAuditToken
+        let pid = CLSourcePIDFromAuditToken(token)
+        guard pid > 0 else {
+            ExtensionLog.debug(
+                "Flow audit token missing or malformed (bytes=\(token?.count ?? 0), pid=\(pid)); "
+                    + "source app cannot be excluded."
+            )
+            return false
+        }
         if pid == extensionPID { return true }
         return withStateLock { excludedPIDs.contains(pid) }
     }

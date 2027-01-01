@@ -31,13 +31,12 @@
       "status": {
         "systemProxyEnabled": "システムプロキシが有効になっています。アプリケーションはプロキシを通じてネットワークにアクセスします。",
         "systemProxyDisabled": "システムプロキシが無効になっています。ほとんどのユーザーはこのオプションをオンにすることをお勧めします。",
-        "tunModeServiceRequired": "TUNモードはサービスモードが必要です。まずサービスをインストールしてください。",
-        "tunModeEnabled": "TUNモードが有効になっています。アプリケーションは仮想ネットワークカードを通じてネットワークにアクセスします。",
-        "tunModeDisabled": "TUNモードが無効になっています。特殊なアプリケーションに適しています。"
+        "tunModeEnabled": "TUNモードが有効です",
+        "tunModeDisabled": "TUNモードが無効です"
       },
       "tooltips": {
         "systemProxy": "オペレーティングシステムのプロキシ設定を変更します。有効にできない場合は、手動でオペレーティングシステムのプロキシ設定を変更してください。",
-        "tunMode": "TUNモードは全てのアプリケーションのトラフィックを制御できます。システムプロキシ設定に従わない特殊なアプリケーションに適しています。"
+        "tunMode": "TUNモードはネットワーク拡張を通じて TCP/UDP/DNS トラフィックを透過的にプロキシします"
       }
     },
     "clashInfo": {
@@ -64,10 +63,7 @@
       },
       "badges": {
         "notRunning": "コア停止中",
-        "adminMode": "管理者モード",
-        "serviceMode": "サービスモード",
-        "sidecarMode": "ユーザーモード",
-        "adminServiceMode": "Admin + Service Mode"
+        "sidecarMode": "ユーザーモード"
       }
     },
     "ipInfo": {

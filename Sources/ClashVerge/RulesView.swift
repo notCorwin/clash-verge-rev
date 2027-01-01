@@ -1,3 +1,4 @@
+import Combine
 import SwiftUI
 import ClashVergeCore
 
@@ -10,6 +11,9 @@ struct RulesView: View {
     @State private var policyFilter: String?
     @State private var showProviders = false
     @State private var isRefreshing = false
+    @State private var cachedTypeOptions: [TypeCount] = []
+    @State private var cachedPolicyOptions: [String] = []
+    @State private var cachedFilteredRules: [IndexedRule] = []
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -37,6 +41,11 @@ struct RulesView: View {
             if model.rules.isEmpty { await model.refreshRules(silent: true) }
             if model.ruleProviders.isEmpty { await model.refreshRuleProviders() }
         }
+        .onAppear { rebuildCache() }
+        .onReceive(model.$rules) { rules in rebuildCache(rules: rules) }
+        .onChange(of: searchText) { _ in rebuildCache() }
+        .onChange(of: typeFilter) { _ in rebuildCache() }
+        .onChange(of: policyFilter) { _ in rebuildCache() }
     }
 
     // MARK: - Header
@@ -55,8 +64,8 @@ struct RulesView: View {
                     Text(l10n.t("native.rules.all"))
                 }
             }
-            if !typeOptions.isEmpty { Divider() }
-            ForEach(typeOptions) { option in
+            if !cachedTypeOptions.isEmpty { Divider() }
+            ForEach(cachedTypeOptions) { option in
                 Button {
                     typeFilter = option.type
                 } label: {
@@ -89,8 +98,8 @@ struct RulesView: View {
                     Text(l10n.t("native.rules.all"))
                 }
             }
-            if !policyOptions.isEmpty { Divider() }
-            ForEach(policyOptions, id: \.self) { policy in
+            if !cachedPolicyOptions.isEmpty { Divider() }
+            ForEach(cachedPolicyOptions, id: \.self) { policy in
                 Button {
                     policyFilter = policy
                 } label: {
@@ -129,6 +138,7 @@ struct RulesView: View {
         .disabled(isRefreshing || !model.isCoreRunning)
         .opacity(isRefreshing || !model.isCoreRunning ? 0.55 : 1)
         .help(l10n.t("native.common.refresh"))
+        .accessibilityLabel(l10n.t("native.common.refresh"))
     }
 
     // MARK: - Empty state
@@ -183,7 +193,7 @@ struct RulesView: View {
         VStack(spacing: 0) {
             rulesTableHeader
             Divider().opacity(0.6)
-            if filteredRules.isEmpty {
+            if cachedFilteredRules.isEmpty {
                 EmptyStateView(
                     icon: "line.3.horizontal.decrease.circle",
                     title: l10n.t("native.rules.noMatches"),
@@ -193,7 +203,7 @@ struct RulesView: View {
             } else {
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 0) {
-                        ForEach(filteredRules) { item in
+                        ForEach(cachedFilteredRules) { item in
                             RuleRow(item: item) { text in
                                 model.copyToClipboard(text, toast: l10n.t("native.common.copied"))
                             }
@@ -233,30 +243,26 @@ struct RulesView: View {
         var id: String { type }
     }
 
-    private var typeOptions: [TypeCount] {
+    private func typeCount(for type: String) -> Int {
+        cachedTypeOptions.first(where: { $0.type == type })?.count ?? 0
+    }
+
+    private func rebuildCache(rules incomingRules: [RuleItem]? = nil) {
+        let rules = incomingRules ?? model.rules
         var tally: [String: Int] = [:]
-        for rule in model.rules {
+        for rule in rules {
             tally[rule.type, default: 0] += 1
         }
-        return tally
+        let types = tally
             .map { TypeCount(type: $0.key, count: $0.value) }
             .sorted { $0.type.localizedCaseInsensitiveCompare($1.type) == .orderedAscending }
-    }
-
-    private var policyOptions: [String] {
-        Array(Set(model.rules.map(\.proxy)))
+        let policies = Array(Set(rules.map(\.proxy)))
             .sorted { $0.localizedCaseInsensitiveCompare($1) == .orderedAscending }
-    }
 
-    private func typeCount(for type: String) -> Int {
-        typeOptions.first(where: { $0.type == type })?.count ?? 0
-    }
-
-    private var filteredRules: [IndexedRule] {
         let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         var result: [IndexedRule] = []
-        result.reserveCapacity(model.rules.count)
-        for (offset, rule) in model.rules.enumerated() {
+        result.reserveCapacity(rules.count)
+        for (offset, rule) in rules.enumerated() {
             if let typeFilter, rule.type.caseInsensitiveCompare(typeFilter) != .orderedSame { continue }
             if let policyFilter, rule.proxy.caseInsensitiveCompare(policyFilter) != .orderedSame { continue }
             if !query.isEmpty {
@@ -265,13 +271,16 @@ struct RulesView: View {
             }
             result.append(IndexedRule(number: offset + 1, rule: rule))
         }
-        return result
+
+        cachedTypeOptions = types
+        cachedPolicyOptions = policies
+        cachedFilteredRules = result
     }
 
     private var subtitleText: String {
         l10n.t(
             "native.rules.rulesCountLabel",
-            ["filtered": "\(filteredRules.count)", "total": "\(model.rules.count)"]
+            ["filtered": "\(cachedFilteredRules.count)", "total": "\(model.rules.count)"]
         )
     }
 
@@ -290,7 +299,8 @@ struct RulesView: View {
 private struct IndexedRule: Identifiable {
     let number: Int
     let rule: RuleItem
-    var id: Int { number }
+    /// Keep row identity stable across filtering while still distinguishing duplicate rules.
+    var id: String { "\(number)-\(rule.id)" }
 }
 
 private struct RuleRow: View {
@@ -491,6 +501,7 @@ private struct RuleProvidersSheet: View {
 private struct RuleProviderRow: View {
     @EnvironmentObject private var model: AppModel
     @EnvironmentObject private var l10n: Localization
+    @Environment(\.locale) private var locale
     let provider: RuleProvider
 
     private var isUpdating: Bool { model.updatingRuleProviders.contains(provider.name) }
@@ -521,7 +532,7 @@ private struct RuleProviderRow: View {
                         Text(l10n.t("native.rules.count", ["count": "\(ruleCount)"]))
                     }
                     if let updatedAt = provider.updatedAt, !updatedAt.isEmpty {
-                        Text(RuleProviderRow.formatDate(updatedAt))
+                        Text(RuleProviderRow.formatDate(updatedAt, locale: locale))
                             .lineLimit(1)
                     }
                 }
@@ -556,12 +567,12 @@ private struct RuleProviderRow: View {
         }
     }
 
-    private static func formatDate(_ raw: String) -> String {
+    private static func formatDate(_ raw: String, locale: Locale) -> String {
         let withFraction = ISO8601DateFormatter()
         withFraction.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        if let date = withFraction.date(from: raw) { return Format.dateTime(date) }
+        if let date = withFraction.date(from: raw) { return Format.dateTime(date, locale: locale) }
         let plain = ISO8601DateFormatter()
-        if let date = plain.date(from: raw) { return Format.dateTime(date) }
+        if let date = plain.date(from: raw) { return Format.dateTime(date, locale: locale) }
         return raw
     }
 }

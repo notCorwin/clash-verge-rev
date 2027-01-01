@@ -37,17 +37,64 @@ public final class Localization: ObservableObject {
     private init() {}
 
     public static var systemLanguage: String {
-        let preferred = Locale.preferredLanguages.first ?? "en"
-        return normalize(preferred)
+        for preferred in Locale.preferredLanguages {
+            if let supported = supportedCode(for: preferred) { return supported }
+        }
+        return "en"
     }
 
     public static func normalize(_ code: String) -> String {
+        supportedCode(for: code) ?? "en"
+    }
+
+    private static func supportedCode(for code: String) -> String? {
         let lower = code.lowercased().replacingOccurrences(of: "_", with: "-")
-        if lower.hasPrefix("zh-hant") || lower.hasPrefix("zh-tw") || lower.hasPrefix("zh-hk") || lower == "zhtw" { return "zhtw" }
+        if lower == "zhtw"
+            || lower.hasPrefix("zh-hant")
+            || lower.hasPrefix("zh-tw")
+            || lower.hasPrefix("zh-hk")
+            || lower.hasPrefix("zh-mo")
+            || lower.hasPrefix("zh-cht") {
+            return "zhtw"
+        }
         if lower.hasPrefix("zh") { return "zh" }
         if lower.hasPrefix("ja") || lower == "jp" { return "jp" }
         let base = lower.split(separator: "-").first.map(String.init) ?? lower
-        return supportedLanguages.contains { $0.code == base } ? base : "en"
+        return supportedLanguages.contains { $0.code == base } ? base : nil
+    }
+
+    /// Locale identifier used for date, number and byte formatting.
+    public var localeIdentifier: String {
+        switch language {
+        case "zh": return "zh-Hans"
+        case "zhtw": return "zh-Hant"
+        case "jp": return "ja"
+        case "ko": return "ko"
+        case "de": return "de"
+        case "es": return "es"
+        case "pt": return "pt"
+        case "ru": return "ru"
+        case "fa": return "fa"
+        case "ar": return "ar"
+        case "tr": return "tr"
+        case "id": return "id"
+        case "vi": return "vi"
+        case "tt": return "tt"
+        default: return "en"
+        }
+    }
+
+    /// Locale corresponding to the currently selected interface language.
+    public var locale: Locale {
+        Locale(identifier: localeIdentifier)
+    }
+
+    /// Reading direction for the currently selected interface language.
+    public var layoutDirection: LayoutDirection {
+        switch language {
+        case "ar", "fa": return .rightToLeft
+        default: return .leftToRight
+        }
     }
 
     public func setLanguage(_ code: String) {
@@ -57,13 +104,26 @@ public final class Localization: ObservableObject {
     }
 
     public func t(_ key: String, _ replacements: [String: String] = [:]) -> String {
-        var value = lookup(key, language: language)
-        if value == nil, language != "en" { value = lookup(key, language: "en") }
+        var value: String?
+        for candidate in Self.fallbackChain(for: language) {
+            guard let found = lookup(key, language: candidate),
+                  !found.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { continue }
+            value = found
+            break
+        }
         guard var result = value else { return key.split(separator: ".").last.map(String.init) ?? key }
         for (name, replacement) in replacements {
             result = result.replacingOccurrences(of: "{{\(name)}}", with: replacement)
         }
         return result
+    }
+
+    private static func fallbackChain(for language: String) -> [String] {
+        switch language {
+        case "en": return ["en"]
+        case "zhtw": return ["zhtw", "zh", "en"]
+        default: return [language, "en"]
+        }
     }
 
     private func lookup(_ key: String, language: String) -> String? {
@@ -78,9 +138,8 @@ public final class Localization: ObservableObject {
         let cacheKey = "\(language)/\(file)"
         if let cached = cache[cacheKey] { return cached }
         let resources = AppResources.bundle
-        let url = resources.url(forResource: file, withExtension: "json", subdirectory: "locales/\(language)")
-            ?? resources.url(forResource: file, withExtension: "json", subdirectory: "locales/en")
-        guard let url, let data = try? Data(contentsOf: url),
+        guard let url = resources.url(forResource: file, withExtension: "json", subdirectory: "locales/\(language)"),
+              let data = try? Data(contentsOf: url),
               let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
             cache[cacheKey] = [:]
             return [:]

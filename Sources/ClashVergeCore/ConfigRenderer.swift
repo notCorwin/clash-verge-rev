@@ -76,33 +76,33 @@ private let cvControlPlaneKeys: [String] = [
     "mixed-port",
     "socks-port",
     "port",
-    "redir-port",
     "mode",
     "allow-lan",
     "log-level",
     "ipv6",
     "unified-delay",
-]
-
-private let cvTunGuiKeys: [String] = [
-    "stack",
-    "device",
-    "auto-route",
-    "route-exclude-address",
-    "auto-detect-interface",
-    "dns-hijack",
-    "dns-mode",
-    "strict-route",
-    "mtu",
+    "tun",
 ]
 
 private let cvBuiltinPolicies: Set<String> = ["DIRECT", "REJECT", "REJECT-DROP", "PASS", "PASS-RULE"]
 
+private let cvMaxScriptJSONBytes = 10 * 1024 * 1024
+private let cvMaxScriptLogEntries = 1000
+private let cvMaxScriptLogBytes = 1_048_576
+private let cvMaxScriptProfileNameBytes = 1024
+private let cvMaxScriptResponseBytes = cvMaxScriptJSONBytes + 2 * 1024 * 1024
+private let cvMaxScriptRequestBytes = 2 * cvMaxScriptJSONBytes + 64 * 1024
+private let cvDefaultScriptTimeout: TimeInterval = 5
+
+private struct CVManagedTUNDNS {
+    var managedKeys: Set<String>
+    var values: [String: YAMLValue]
+}
+
 private struct CVAuthoritativeFields {
     var controlPlane: [String: YAMLValue]
-    var tunKeys: [String]
-    var tunValues: [String: YAMLValue]
     var dns: [String: YAMLValue]
+    var managedDNSKeys: Set<String>
     var hosts: YAMLValue?
 }
 
@@ -111,24 +111,42 @@ private final class CVScriptLogBox {
     var totalBytes = 0
 
     func append(level: String, message: String) {
-        guard entries.count < 1000 else { return }
+        guard entries.count < cvMaxScriptLogEntries else { return }
         let bytes = level.utf8.count + message.utf8.count
-        guard totalBytes + bytes <= 1_048_576 else { return }
+        guard totalBytes + bytes <= cvMaxScriptLogBytes else { return }
         totalBytes += bytes
         entries.append(ScriptLogEntry(level: level, message: message))
     }
 }
 
-private final class ScriptRunnerDataBox: @unchecked Sendable {
+private final class BoundedDataBox: @unchecked Sendable {
     private let lock = NSLock()
+    private let limit: Int
     private var data = Data()
-    func append(_ chunk: Data) {
-        guard !chunk.isEmpty else { return }
-        lock.lock(); data.append(chunk); lock.unlock()
+    private var overflow = false
+
+    init(limit: Int) {
+        self.limit = limit
     }
-    func get() -> Data {
-        lock.lock(); defer { lock.unlock() }
-        return data
+
+    func consume(_ chunk: Data) {
+        guard !chunk.isEmpty else { return }
+        lock.lock()
+        if !overflow {
+            if data.count + chunk.count <= limit {
+                data.append(chunk)
+            } else {
+                overflow = true
+                data.removeAll(keepingCapacity: false)
+            }
+        }
+        lock.unlock()
+    }
+
+    func result() -> (data: Data, overflow: Bool) {
+        lock.lock()
+        defer { lock.unlock() }
+        return (data, overflow)
     }
 }
 
@@ -139,11 +157,24 @@ public enum ConfigRenderer {
         let launchError: String?
     }
 
+    /// Test hook; production code resolves the helper from the environment/bundle.
+    internal static var scriptRunnerURLOverride: (() -> URL?)?
+
+    private static func isExecutableRegularFile(_ url: URL) -> Bool {
+        var info = stat()
+        guard stat(url.path, &info) == 0 else { return false }
+        guard (info.st_mode & 0o170000) == 0o100000 else { return false }
+        return access(url.path, X_OK) == 0
+    }
+
     private static func scriptRunnerURL() -> URL? {
-        let fm = FileManager.default
-        if let explicit = ProcessInfo.processInfo.environment["CLASH_VERGE_SCRIPT_RUNNER"], !explicit.isEmpty {
-            let url = URL(fileURLWithPath: explicit)
-            if fm.isExecutableFile(atPath: url.path) { return url }
+        if let override = scriptRunnerURLOverride { return override() }
+        if let raw = getenv("CLASH_VERGE_SCRIPT_RUNNER") {
+            let explicit = String(cString: raw)
+            if !explicit.isEmpty {
+                let url = URL(fileURLWithPath: explicit)
+                if isExecutableRegularFile(url) { return url }
+            }
         }
         var candidates: [URL] = []
         if let executable = Bundle.main.executableURL {
@@ -152,15 +183,23 @@ public enum ConfigRenderer {
         if let resource = Bundle.main.resourceURL {
             candidates.append(resource.appendingPathComponent("ClashVergeScriptRunner"))
         }
-        return candidates.first { fm.isExecutableFile(atPath: $0.path) }
+        return candidates.first { isExecutableRegularFile($0) }
     }
 
-    private static func runScriptRunner(_ request: [String: Any], timeout: TimeInterval = 5) -> ScriptRunnerOutcome {
+    private static func allowsInProcessScriptFallback() -> Bool {
+        guard let raw = getenv("CLASH_VERGE_ALLOW_INPROCESS_SCRIPT") else { return false }
+        return String(cString: raw) == "1"
+    }
+
+    private static func runScriptRunner(_ request: [String: Any], timeout: TimeInterval = cvDefaultScriptTimeout) -> ScriptRunnerOutcome {
         guard let helper = scriptRunnerURL() else {
             return ScriptRunnerOutcome(response: nil, timedOut: false, launchError: "runner unavailable")
         }
         guard let input = try? JSONSerialization.data(withJSONObject: request) else {
             return ScriptRunnerOutcome(response: nil, timedOut: false, launchError: "invalid request")
+        }
+        guard input.count <= cvMaxScriptRequestBytes else {
+            return ScriptRunnerOutcome(response: nil, timedOut: false, launchError: "Script request exceeds maximum allowed size")
         }
         let process = Process()
         process.executableURL = helper
@@ -177,16 +216,23 @@ public enum ConfigRenderer {
         // Feed stdin, then drain stdout/stderr concurrently so large results never deadlock a pipe.
         inPipe.fileHandleForWriting.write(input)
         try? inPipe.fileHandleForWriting.close()
-        let outBox = ScriptRunnerDataBox()
-        let errBox = ScriptRunnerDataBox()
+        let outBox = BoundedDataBox(limit: cvMaxScriptResponseBytes)
         let group = DispatchGroup()
         DispatchQueue.global(qos: .utility).async(group: group) {
-            let data = outPipe.fileHandleForReading.readDataToEndOfFile()
-            outBox.append(data)
+            let handle = outPipe.fileHandleForReading
+            do {
+                while let chunk = try handle.read(upToCount: 64 * 1024), !chunk.isEmpty {
+                    outBox.consume(chunk)
+                }
+            } catch {}
         }
         DispatchQueue.global(qos: .utility).async(group: group) {
-            let data = errPipe.fileHandleForReading.readDataToEndOfFile()
-            errBox.append(data)
+            let handle = errPipe.fileHandleForReading
+            do {
+                while let chunk = try handle.read(upToCount: 64 * 1024), !chunk.isEmpty {
+                    _ = chunk
+                }
+            } catch {}
         }
         let deadline = Date().addingTimeInterval(timeout)
         while process.isRunning && Date() < deadline {
@@ -205,7 +251,10 @@ public enum ConfigRenderer {
         if timedOut {
             return ScriptRunnerOutcome(response: nil, timedOut: true, launchError: nil)
         }
-        let output = outBox.get()
+        let (output, overflow) = outBox.result()
+        if overflow {
+            return ScriptRunnerOutcome(response: nil, timedOut: false, launchError: "Script runner output exceeds maximum allowed size")
+        }
         guard let object = try? JSONSerialization.jsonObject(with: output) as? [String: Any] else {
             return ScriptRunnerOutcome(response: nil, timedOut: false, launchError: "invalid runner response")
         }
@@ -214,15 +263,25 @@ public enum ConfigRenderer {
 
     private static func scriptLogs(from response: [String: Any]?) -> [ScriptLogEntry] {
         guard let raw = response?["logs"] as? [[String: Any]] else { return [] }
-        return raw.compactMap { entry in
-            guard let level = entry["level"] as? String, let message = entry["message"] as? String else { return nil }
-            return ScriptLogEntry(level: level, message: message)
+        var entries: [ScriptLogEntry] = []
+        var totalBytes = 0
+        for entry in raw {
+            guard entries.count < cvMaxScriptLogEntries else { break }
+            guard let level = entry["level"] as? String, let message = entry["message"] as? String else { continue }
+            let bytes = level.utf8.count + message.utf8.count
+            guard totalBytes + bytes <= cvMaxScriptLogBytes else { break }
+            totalBytes += bytes
+            entries.append(ScriptLogEntry(level: level, message: message))
         }
+        return entries
     }
 
     // MARK: Public API
 
     public static func validateScript(_ source: String) throws -> Bool {
+        guard source.utf8.count <= cvMaxScriptJSONBytes else {
+            throw ScriptError("Script exceeds maximum allowed size")
+        }
         if scriptRunnerURL() != nil {
             let outcome = runScriptRunner(["action": "validate", "script": source])
             if outcome.timedOut {
@@ -235,6 +294,9 @@ public enum ConfigRenderer {
                 return response["hasMain"] as? Bool ?? false
             }
             throw ScriptError(response["error"] as? String ?? "Script evaluation failed")
+        }
+        guard allowsInProcessScriptFallback() else {
+            throw ScriptError("Script runner unavailable")
         }
         guard let context = JSContext() else {
             throw ScriptError("Unable to create JavaScript context")
@@ -281,69 +343,157 @@ public enum ConfigRenderer {
             applyBuiltinEnhanced(&config)
         }
 
-        let managedDNSListen = applyTunMode(
+        var appliedDNS: [String: YAMLValue] = [:]
+        if input.dnsOverrideEnabled,
+           input.verge.authorizesDNSOverride(profileUID: input.profileUID, profileConfig: input.profileConfig),
+           let dnsConfig = input.dnsConfig,
+           dnsConfig.objectValue != nil {
+            appliedDNS = mergeDNSConfig(&config, dnsConfig: dnsConfig)
+        }
+
+        // TUN DNS handling must run after the DNS override, otherwise a profile
+        // with DNS disabled could bypass the loopback listener requirement.
+        let tunDNS = applyTunMode(
             &config,
             enable: input.verge.enableTunMode,
             networkExtensionDNSPort: input.networkExtensionDNSPort
         )
-
-        var appliedDNS: [String: YAMLValue] = [:]
-        if input.dnsOverrideEnabled, let dnsConfig = input.dnsConfig, dnsConfig.objectValue != nil {
-            appliedDNS = mergeDNSConfig(&config, dnsConfig: dnsConfig)
-        }
-
         config = lowercaseTopLevelKeys(config)
-        let authoritative = captureAuthoritative(
+
+        var authoritative = captureAuthoritative(
             config: config,
             appliedDNS: appliedDNS,
-            managedDNSListen: managedDNSListen
+            tunDNS: tunDNS
         )
 
         var scriptLogs: [String: [ScriptLogEntry]] = [:]
-        var discardedKeys: [String] = []
         var discardedSeen = Set<String>()
+        var discardedKeys: [String] = []
+
+        func recordDiscarded(_ keys: [String]) {
+            for key in keys where discardedSeen.insert(key).inserted {
+                discardedKeys.append(key)
+            }
+        }
+
+        // Every merge/script stage must observe the authoritative values and must
+        // not leak tampered values to later stages. Re-apply TUN DNS policy after
+        // a stage so a merge/script that enables DNS gets a managed loopback
+        // listener and later stages see it as authoritative.
+        func finishStage(before: YAMLValue, logs: inout [ScriptLogEntry]) {
+            let changed = stageOverridden(before: before, after: config, auth: authoritative)
+            let enforced = enforceAuthoritative(&config, auth: authoritative)
+            if input.verge.enableTunMode {
+                let decision = resolveTUNDNS(&config, networkExtensionDNSPort: input.networkExtensionDNSPort)
+                mergeTUNDecision(decision, into: &authoritative)
+            }
+            var seen = Set<String>()
+            let keys = (changed + enforced).filter { seen.insert($0).inserted }
+            logs.append(contentsOf: recordStageWarnings(keys))
+            recordDiscarded(keys)
+        }
 
         var globalLogs: [ScriptLogEntry] = []
         if let globalMerge = input.globalMerge {
+            let before = config
             applyMerge(&config, merge: globalMerge)
-            let discarded = enforceAuthoritative(&config, auth: authoritative)
-            globalLogs.append(contentsOf: recordDiscarded(discarded, into: &discardedKeys, seen: &discardedSeen))
+            finishStage(before: before, logs: &globalLogs)
         }
         if let globalScript = input.globalScript {
+            let before = config
             applyScript(&config, script: globalScript, profileName: input.profileName, logs: &globalLogs)
-            let discarded = enforceAuthoritative(&config, auth: authoritative)
-            globalLogs.append(contentsOf: recordDiscarded(discarded, into: &discardedKeys, seen: &discardedSeen))
+            finishStage(before: before, logs: &globalLogs)
         }
         if !globalLogs.isEmpty { scriptLogs["global"] = globalLogs }
 
         var profileLogs: [ScriptLogEntry] = []
         if let profileMerge = input.profileMerge {
+            let before = config
             applyMerge(&config, merge: profileMerge)
-            let discarded = enforceAuthoritative(&config, auth: authoritative)
-            profileLogs.append(contentsOf: recordDiscarded(discarded, into: &discardedKeys, seen: &discardedSeen))
+            finishStage(before: before, logs: &profileLogs)
         }
         if let profileScript = input.profileScript {
+            let before = config
             applyScript(&config, script: profileScript, profileName: input.profileName, logs: &profileLogs)
-            let discarded = enforceAuthoritative(&config, auth: authoritative)
-            profileLogs.append(contentsOf: recordDiscarded(discarded, into: &discardedKeys, seen: &discardedSeen))
+            finishStage(before: before, logs: &profileLogs)
         }
         if !profileLogs.isEmpty { scriptLogs["profile"] = profileLogs }
 
-        let finalDiscarded = enforceAuthoritative(&config, auth: authoritative)
-        _ = recordDiscarded(finalDiscarded, into: &discardedKeys, seen: &discardedSeen)
+        let finalKeys = finalOverridden(config: config, auth: authoritative)
+        recordDiscarded(finalKeys)
+        _ = enforceAuthoritative(&config, auth: authoritative)
 
-        ensureTunDefaultMtu(&config)
+        ensureLanBindAddress(&config)
         cleanupProxyGroups(&config)
         sanitizeTunnelsProxy(&config)
         config = lowercaseTopLevelKeys(config)
+        // Legacy mihomo TUN/Redir/Tproxy inputs are never written to the runtime
+        // configuration; the Network Extension owns interception and DNS forwarding.
+        config["tun"] = .object(["enable": .bool(false)])
+        config["redir-port"] = nil
+        config["tproxy-port"] = nil
 
-        let yaml = config.serialize()
+        let yaml = serializeWithLegacyKeyOrder(config)
         return RenderedRuntimeConfig(
             config: config,
             yaml: yaml,
             scriptLogs: scriptLogs,
             discardedKeys: discardedKeys
         )
+    }
+
+    private static let legacyHandleKeyOrder: [String] = [
+        "mode", "mixed-port", "socks-port", "port",
+        "allow-lan", "log-level", "ipv6", "external-controller", "secret", "unified-delay",
+    ]
+
+    private static let legacyDefaultKeyOrder: [String] = [
+        "proxies", "proxy-providers", "proxy-groups", "rule-providers", "rules",
+    ]
+
+    /// Mirrors the old `use_sort` top-level ordering: handle keys first, other
+    /// keys next, and profile payload fields last.
+    static func serializeWithLegacyKeyOrder(_ config: YAMLValue) -> String {
+        guard let map = config.objectValue else { return config.serialize() }
+        if map.isEmpty { return "{}\n" }
+        let handleSet = Set(legacyHandleKeyOrder)
+        let defaultSet = Set(legacyDefaultKeyOrder)
+        var keys: [String] = []
+        var included = Set<String>()
+        for key in legacyHandleKeyOrder where map[key] != nil {
+            keys.append(key)
+            included.insert(key)
+        }
+        for key in map.keys.sorted() where !handleSet.contains(key) && !defaultSet.contains(key) {
+            if included.insert(key).inserted { keys.append(key) }
+        }
+        for key in legacyDefaultKeyOrder where map[key] != nil {
+            if included.insert(key).inserted { keys.append(key) }
+        }
+        var output = ""
+        for key in keys {
+            guard let value = map[key] else { continue }
+            output += YAMLValue.object([key: value]).serialize()
+        }
+        return output
+    }
+}
+
+public extension RenderedRuntimeConfig {
+    /// Loopback DNS port that the Network Extension should forward to, derived
+    /// solely from the rendered configuration. Returns nil unless DNS is enabled
+    /// and `dns.listen` is a loopback `127.0.0.1:<port>` listener.
+    func managedTUNDNSPort(expectedPort: Int? = nil) -> Int? {
+        guard let dns = config["dns"]?.objectValue,
+              dns["enable"]?.boolValue == true,
+              let listen = dns["listen"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines),
+              let colon = listen.lastIndex(of: ":"),
+              String(listen[..<colon]) == "127.0.0.1",
+              let port = Int(listen[listen.index(after: colon)...]),
+              (1...65535).contains(port)
+        else { return nil }
+        if let expectedPort, port != expectedPort { return nil }
+        return port
     }
 }
 
@@ -438,14 +588,13 @@ private extension ConfigRenderer {
 private extension ConfigRenderer {
     static func mergeClashConfig(_ config: inout YAMLValue, clashConfig: ClashConfig, verge: VergeConfig) {
         for (key, value) in clashConfig.mapping {
+            // Legacy TUN settings on disk are preserved by ClashConfig, but never
+            // copied into the runtime configuration.
             if key == "tun" {
-                if let patch = value.objectValue {
-                    var tun = config["tun"]?.objectValue ?? [:]
-                    for (tunKey, tunValue) in patch where !tunValue.isNull {
-                        tun[tunKey] = tunValue
-                    }
-                    config["tun"] = .object(tun)
-                }
+                continue
+            }
+            if key == "redir-port" || key == "tproxy-port" {
+                config[key] = nil
                 continue
             }
             if key == "socks-port" && !verge.vergeSocksEnabled {
@@ -456,26 +605,45 @@ private extension ConfigRenderer {
                 config[key] = nil
                 continue
             }
-            if key == "redir-port" && !verge.vergeRedirEnabled {
-                config[key] = nil
-                continue
-            }
-            if key == "tproxy-port" {
-                config[key] = nil
-                continue
-            }
             if key == "external-controller" {
-                config[key] = verge.enableExternalController ? value : .string("")
+                let raw = value.stringValue ?? ""
+                config[key] = verge.enableExternalController
+                    ? .string(ClashConfig.normalizedControllerValue(raw))
+                    : .string("")
+                continue
+            }
+            if key == "mixed-port" {
+                config[key] = .int(ClashConfig.normalizedPortValue(value, fallback: ClashDefaults.mixedPort))
+                continue
+            }
+            if key == "socks-port" {
+                if !verge.vergeSocksEnabled { config[key] = nil; continue }
+                config[key] = .int(ClashConfig.normalizedPortValue(value, fallback: ClashDefaults.socksPort))
+                continue
+            }
+            if key == "port" {
+                if !verge.vergeHttpEnabled { config[key] = nil; continue }
+                config[key] = .int(ClashConfig.normalizedPortValue(value, fallback: ClashDefaults.httpPort))
                 continue
             }
             config[key] = value
         }
         if !verge.vergeSocksEnabled { config["socks-port"] = nil }
         if !verge.vergeHttpEnabled { config["port"] = nil }
-        if !verge.vergeRedirEnabled { config["redir-port"] = nil }
+        config["redir-port"] = nil
         config["tproxy-port"] = nil
+        config["mixed-port"] = .int(ClashConfig.normalizedPortValue(config["mixed-port"], fallback: ClashDefaults.mixedPort))
+        if config["socks-port"] != nil {
+            config["socks-port"] = .int(ClashConfig.normalizedPortValue(config["socks-port"], fallback: ClashDefaults.socksPort))
+        }
+        if config["port"] != nil {
+            config["port"] = .int(ClashConfig.normalizedPortValue(config["port"], fallback: ClashDefaults.httpPort))
+        }
         if !verge.enableExternalController {
             config["external-controller"] = .string("")
+        } else if config["external-controller"] != nil {
+            let raw = config["external-controller"]?.stringValue ?? ""
+            config["external-controller"] = .string(ClashConfig.normalizedControllerValue(raw))
         }
     }
 
@@ -518,39 +686,72 @@ private extension ConfigRenderer {
         _ config: inout YAMLValue,
         enable: Bool,
         networkExtensionDNSPort: Int
-    ) -> String? {
-        var tun = config["tun"]?.objectValue ?? [:]
-        // Never let mihomo create a utun device. The Network Extension owns interception
-        // and the leftover TUN keys remain only for backwards-compatible config files.
-        tun["enable"] = .bool(false)
-        config["tun"] = .object(tun)
+    ) -> CVManagedTUNDNS? {
+        // Never let mihomo create its own utun device or inherit legacy TUN fields.
+        // The Network Extension owns interception and loopback DNS forwarding.
+        config["tun"] = .object(["enable": .bool(false)])
         guard enable else { return nil }
+        return resolveTUNDNS(&config, networkExtensionDNSPort: networkExtensionDNSPort)
+    }
 
+    /// Applies the authoritative TUN DNS policy to the current configuration.
+    ///
+    /// Rules:
+    /// - TUN on and DNS enabled (or effective mode fake-ip/default) -> enable DNS,
+    ///   fill fake-IP defaults and force `dns.listen` to `127.0.0.1:<port>`.
+    /// - TUN on and profile explicitly disables DNS with a non-fake-ip mode
+    ///   (for example `redir-host`) -> DNS stays disabled and `dns.listen` is removed.
+    ///
+    /// The returned managed keys are enforced against merge/script stages. A profile
+    /// that starts with DNS disabled (non-fake-ip) may still be enabled by a merge or
+    /// script; re-running this function after each stage then locks the enabled policy.
+    @discardableResult
+    static func resolveTUNDNS(
+        _ config: inout YAMLValue,
+        networkExtensionDNSPort: Int
+    ) -> CVManagedTUNDNS {
         var dns = config["dns"]?.objectValue ?? [:]
         let ipv6 = config["ipv6"]?.boolValue ?? false
-        let currentMode = dns["enhanced-mode"]?.stringValue ?? "fake-ip"
-        if currentMode == "fake-ip" {
-            dns["enable"] = .bool(true)
-            dns["ipv6"] = .bool(ipv6)
-            if dns["enhanced-mode"] == nil {
-                dns["enhanced-mode"] = .string("fake-ip")
+        let rawMode = dns["enhanced-mode"]?.stringValue?.lowercased()
+        let isFakeIP = rawMode == nil || rawMode == "fake-ip"
+        let explicitlyEnabled = dns["enable"]?.boolValue == true
+        let enabled = isFakeIP || explicitlyEnabled
+
+        if enabled {
+            if isFakeIP {
+                dns["enable"] = .bool(true)
+                dns["ipv6"] = .bool(ipv6)
+                if dns["enhanced-mode"] == nil {
+                    dns["enhanced-mode"] = .string("fake-ip")
+                }
+                if dns["fake-ip-range"] == nil {
+                    dns["fake-ip-range"] = .string("198.18.0.1/16")
+                }
+                ensureFakeIPRange6(&dns)
+            } else {
+                dns["enable"] = .bool(true)
             }
-            if dns["fake-ip-range"] == nil {
-                dns["fake-ip-range"] = .string("198.18.0.1/16")
-            }
-            ensureFakeIPRange6(&dns)
-        }
-        let listen: String?
-        if dns["enable"]?.boolValue == true {
             let address = "127.0.0.1:\(networkExtensionDNSPort)"
             dns["listen"] = .string(address)
-            listen = address
-        } else {
-            dns.removeValue(forKey: "listen")
-            listen = nil
+            config["dns"] = .object(dns)
+
+            var managedKeys: Set<String> = ["enable", "listen", "enhanced-mode"]
+            if isFakeIP {
+                managedKeys.formUnion(["ipv6", "fake-ip-range"])
+                if dns["fake-ip-range6"] != nil {
+                    managedKeys.insert("fake-ip-range6")
+                }
+            }
+            var values: [String: YAMLValue] = [:]
+            for key in managedKeys {
+                if let value = dns[key] { values[key] = value }
+            }
+            return CVManagedTUNDNS(managedKeys: managedKeys, values: values)
         }
+
+        dns.removeValue(forKey: "listen")
         config["dns"] = .object(dns)
-        return listen
+        return CVManagedTUNDNS(managedKeys: ["listen"], values: [:])
     }
 
     static func isDNSSettingSet(_ value: YAMLValue) -> Bool {
@@ -610,12 +811,14 @@ private extension ConfigRenderer {
     static func lowercaseTopLevelKeys(_ value: YAMLValue) -> YAMLValue {
         guard case .object(let map) = value else { return value }
         var result: [String: YAMLValue] = [:]
+        // Clash Verge's old implementation lowercased keys in document insertion order,
+        // so a later case-variant overwrote the earlier one. Swift dictionaries are
+        // unordered, so we make that rule deterministic: a case-variant (typically the
+        // newly injected script/merge key) wins over the canonical lowercase key, and
+        // among multiple variants the lexicographically last key wins.
         for key in map.keys.sorted() {
             guard let entry = map[key] else { continue }
             let lower = key.lowercased()
-            // When a script (or merge) writes a differently-cased variant of an
-            // existing key, the newer variant must win so authoritative-key
-            // enforcement can detect and discard the attempted override.
             if result[lower] == nil || key != lower {
                 result[lower] = entry
             }
@@ -651,10 +854,15 @@ private extension ConfigRenderer {
         }
     }
 
+    static func authoritativeKeyLabel(_ key: String) -> String {
+        // The runtime `tun` mapping is normalized to `{enable: false}` only.
+        key == "tun" ? "tun.enable" : key
+    }
+
     static func captureAuthoritative(
         config: YAMLValue,
         appliedDNS: [String: YAMLValue],
-        managedDNSListen: String?
+        tunDNS: CVManagedTUNDNS?
     ) -> CVAuthoritativeFields {
         var controlPlane: [String: YAMLValue] = [:]
         for key in cvControlPlaneKeys {
@@ -662,28 +870,76 @@ private extension ConfigRenderer {
                 controlPlane[key] = value
             }
         }
-        let guiKeys = ["enable"] + cvTunGuiKeys
-        let derivedTun = config["tun"]?.objectValue ?? [:]
-        var tunKeys: [String] = []
-        var tunValues: [String: YAMLValue] = [:]
-        for key in guiKeys {
-            if let value = derivedTun[key] {
-                tunKeys.append(key)
-                tunValues[key] = value
-            }
-        }
         var dns = appliedDNS["dns"]?.objectValue ?? [:]
-        if let managedDNSListen {
-            dns["listen"] = .string(managedDNSListen)
+        var managedDNSKeys = Set(dns.keys)
+        if let tunDNS {
+            for key in tunDNS.managedKeys {
+                managedDNSKeys.insert(key)
+                if let value = tunDNS.values[key] {
+                    dns[key] = value
+                } else {
+                    dns.removeValue(forKey: key)
+                }
+            }
         }
         let hosts = appliedDNS["hosts"]
         return CVAuthoritativeFields(
             controlPlane: controlPlane,
-            tunKeys: tunKeys,
-            tunValues: tunValues,
             dns: dns,
+            managedDNSKeys: managedDNSKeys,
             hosts: hosts
         )
+    }
+
+    static func mergeTUNDecision(_ decision: CVManagedTUNDNS, into auth: inout CVAuthoritativeFields) {
+        for key in decision.managedKeys {
+            auth.managedDNSKeys.insert(key)
+            if let value = decision.values[key] {
+                auth.dns[key] = value
+            } else {
+                auth.dns.removeValue(forKey: key)
+            }
+        }
+    }
+
+    static func stageOverridden(before: YAMLValue, after: YAMLValue, auth: CVAuthoritativeFields) -> [String] {
+        var keys: [String] = []
+        func changed(_ old: YAMLValue?, _ new: YAMLValue?, expected: YAMLValue?) -> Bool {
+            !valuesEquivalent(old, new) && !valuesEquivalent(new, expected)
+        }
+        for key in cvControlPlaneKeys {
+            if changed(before[key], after[key], expected: auth.controlPlane[key]) {
+                keys.append(authoritativeKeyLabel(key))
+            }
+        }
+        if !auth.managedDNSKeys.isEmpty {
+            let beforeDNS = before["dns"]?.objectValue
+            let afterDNS = after["dns"]?.objectValue
+            for key in auth.managedDNSKeys.sorted() {
+                if changed(beforeDNS?[key], afterDNS?[key], expected: auth.dns[key]) {
+                    keys.append("dns.\(key)")
+                }
+            }
+        }
+        if let hosts = auth.hosts, changed(before["hosts"], after["hosts"], expected: hosts) {
+            keys.append("hosts")
+        }
+        return keys
+    }
+
+    static func finalOverridden(config: YAMLValue, auth: CVAuthoritativeFields) -> [String] {
+        var keys: [String] = []
+        for key in cvControlPlaneKeys where !valuesEquivalent(config[key], auth.controlPlane[key]) {
+            keys.append(authoritativeKeyLabel(key))
+        }
+        let dns = config["dns"]?.objectValue
+        for key in auth.managedDNSKeys.sorted() where !valuesEquivalent(dns?[key], auth.dns[key]) {
+            keys.append("dns.\(key)")
+        }
+        if let hosts = auth.hosts, !valuesEquivalent(config["hosts"], hosts) {
+            keys.append("hosts")
+        }
+        return keys
     }
 
     static func enforceAuthoritative(_ config: inout YAMLValue, auth: CVAuthoritativeFields) -> [String] {
@@ -693,7 +949,7 @@ private extension ConfigRenderer {
             let expected = auth.controlPlane[key]
             let current = config[key]
             if !valuesEquivalent(current, expected) {
-                discarded.append(key)
+                discarded.append(authoritativeKeyLabel(key))
             }
             if let expected {
                 config[key] = expected
@@ -702,32 +958,24 @@ private extension ConfigRenderer {
             }
         }
 
-        if !auth.tunKeys.isEmpty {
-            let currentTun = config["tun"]?.objectValue
-            var tun = currentTun ?? [:]
-            for key in auth.tunKeys {
-                guard let expected = auth.tunValues[key] else { continue }
-                let current = currentTun?[key]
-                if !valuesEquivalent(current, expected) {
-                    discarded.append("tun.\(key)")
-                }
-                tun[key] = expected
-            }
-            config["tun"] = .object(tun)
-        }
-
-        if !auth.dns.isEmpty {
+        if !auth.managedDNSKeys.isEmpty {
             let currentDNS = config["dns"]?.objectValue
             var dns = currentDNS ?? [:]
-            for key in auth.dns.keys.sorted() {
-                guard let expected = auth.dns[key] else { continue }
+            for key in auth.managedDNSKeys.sorted() {
+                let expected = auth.dns[key]
                 let current = currentDNS?[key]
                 if !valuesEquivalent(current, expected) {
                     discarded.append("dns.\(key)")
                 }
-                dns[key] = expected
+                if let expected {
+                    dns[key] = expected
+                } else {
+                    dns.removeValue(forKey: key)
+                }
             }
-            config["dns"] = .object(dns)
+            if currentDNS != nil || !dns.isEmpty {
+                config["dns"] = .object(dns)
+            }
         }
 
         if let hosts = auth.hosts {
@@ -741,17 +989,10 @@ private extension ConfigRenderer {
         return discarded
     }
 
-    static func recordDiscarded(
-        _ keys: [String],
-        into discardedKeys: inout [String],
-        seen: inout Set<String>
-    ) -> [ScriptLogEntry] {
+    static func recordStageWarnings(_ keys: [String]) -> [ScriptLogEntry] {
         var local = Set<String>()
         var entries: [ScriptLogEntry] = []
         for key in keys where local.insert(key).inserted {
-            if seen.insert(key).inserted {
-                discardedKeys.append(key)
-            }
             entries.append(ScriptLogEntry(
                 level: "warn",
                 message: "`\(key)` is managed by Settings; the value written here was discarded"
@@ -840,11 +1081,33 @@ private extension ConfigRenderer {
         config = lowercaseTopLevelKeys(result)
     }
 
+    static func isValidProfileName(_ name: String) -> Bool {
+        guard name.utf8.count <= cvMaxScriptProfileNameBytes else { return false }
+        let escaped = name
+            .replacingOccurrences(of: "\\", with: "\\\\")
+            .replacingOccurrences(of: "'", with: "\\'")
+            .replacingOccurrences(of: "\n", with: "\\n")
+            .replacingOccurrences(of: "\r", with: "\\r")
+        return escaped.utf8.count <= cvMaxScriptProfileNameBytes
+    }
+
     static func evaluateScript(
         _ source: String,
         profileName: String,
         config: YAMLValue
     ) -> (result: YAMLValue?, logs: [ScriptLogEntry], error: String?) {
+        guard isValidProfileName(profileName) else {
+            return (nil, [], "Name parameter too long")
+        }
+        guard let configData = try? config.jsonData(pretty: false) else {
+            return (nil, [], "Failed to serialize configuration for script")
+        }
+        guard configData.count <= cvMaxScriptJSONBytes else {
+            return (nil, [], "Configuration size exceeds maximum allowed size")
+        }
+        guard source.utf8.count <= cvMaxScriptJSONBytes else {
+            return (nil, [], "Script exceeds maximum allowed size")
+        }
         if scriptRunnerURL() != nil {
             let outcome = runScriptRunner([
                 "action": "run",
@@ -861,12 +1124,18 @@ private extension ConfigRenderer {
             }
             if response["ok"] as? Bool == true, let rawConfig = response["config"] {
                 let value = YAMLValue(any: rawConfig)
-                if case .object = value {
-                    return (value, logs, nil)
+                guard case .object = value else {
+                    return (nil, logs, "main function should return object")
                 }
-                return (nil, logs, "main function should return object")
+                guard let resultData = try? value.jsonData(pretty: false), resultData.count <= cvMaxScriptJSONBytes else {
+                    return (nil, logs, "Script result exceeds maximum allowed size")
+                }
+                return (value, logs, nil)
             }
             return (nil, logs, response["error"] as? String ?? "Script execution failed")
+        }
+        guard allowsInProcessScriptFallback() else {
+            return (nil, [], "Script runner unavailable")
         }
         let box = CVScriptLogBox()
         guard let context = JSContext() else {
@@ -922,8 +1191,7 @@ private extension ConfigRenderer {
         }
 
         return withExtendedLifetime(logBlock) {
-            guard let jsonData = try? config.jsonData(pretty: false),
-                  let jsonString = String(data: jsonData, encoding: .utf8) else {
+            guard let jsonString = String(data: configData, encoding: .utf8) else {
                 return failure("Failed to serialize configuration for script")
             }
             context.setObject(jsonString as NSString, forKeyedSubscript: "__verge_config_json__" as NSString)
@@ -958,6 +1226,9 @@ private extension ConfigRenderer {
             guard let data = resultJSON.data(using: .utf8) else {
                 return failure("main function should return object")
             }
+            guard data.count <= cvMaxScriptJSONBytes else {
+                return failure("Script result exceeds maximum allowed size")
+            }
             let parsed: YAMLValue
             do {
                 parsed = try YAMLValue.parseJSON(data)
@@ -975,13 +1246,45 @@ private extension ConfigRenderer {
 // MARK: - Post processing
 
 private extension ConfigRenderer {
-    static func ensureTunDefaultMtu(_ config: inout YAMLValue) {
-        guard var tun = config["tun"]?.objectValue else { return }
-        let mtu = tun["mtu"]
-        if mtu == nil || mtu?.isNull == true {
-            tun["mtu"] = .int(1500)
-            config["tun"] = .object(tun)
+    static func isLoopbackBindAddress(_ raw: String) -> Bool {
+        var address = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if address.hasPrefix("["), address.hasSuffix("]"), address.count >= 2 {
+            address = String(address.dropFirst().dropLast())
         }
+        if address.lowercased() == "localhost" { return true }
+        var v6 = in6_addr()
+        if inet_pton(AF_INET6, address, &v6) == 1 {
+            var loopback = in6_addr()
+            guard inet_pton(AF_INET6, "::1", &loopback) == 1 else { return false }
+            return withUnsafeBytes(of: v6) { lhs in
+                withUnsafeBytes(of: loopback) { rhs in
+                    lhs.elementsEqual(rhs)
+                }
+            }
+        }
+        let parts = address.split(separator: ".", omittingEmptySubsequences: false)
+        guard parts.allSatisfy({ !$0.isEmpty && $0.allSatisfy(\.isNumber) }) else { return false }
+        let numbers = parts.compactMap { UInt($0) }
+        guard numbers.count == parts.count, let first = numbers.first, first == 127 else { return false }
+        switch numbers.count {
+        case 2:
+            return numbers[1] <= 0x00FF_FFFF
+        case 3:
+            return numbers[1] <= 0xFF && numbers[2] <= 0xFFFF
+        case 4:
+            return numbers[1] <= 0xFF && numbers[2] <= 0xFF && numbers[3] <= 0xFF
+        default:
+            return false
+        }
+    }
+
+    static func ensureLanBindAddress(_ config: inout YAMLValue) {
+        guard var map = config.objectValue else { return }
+        guard map["allow-lan"]?.boolValue == true else { return }
+        guard let bindAddress = map["bind-address"]?.stringValue,
+              isLoopbackBindAddress(bindAddress) else { return }
+        map["bind-address"] = .string("*")
+        config = .object(map)
     }
 
     static func cleanupProxyGroups(_ config: inout YAMLValue) {

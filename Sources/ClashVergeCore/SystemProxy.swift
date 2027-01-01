@@ -148,25 +148,100 @@ public struct SystemProxyStatus: Equatable, Sendable {
     }
 }
 
-struct ParsedProxyEndpoint: Equatable, Sendable {
+struct ParsedProxyEndpoint: Codable, Equatable, Sendable {
     let enabled: Bool
     let host: String
     let port: Int
 }
 
+/// Result of a system proxy mutation. `enabled` is the requested state.
+public struct SystemProxyApplyResult: Equatable, Sendable {
+    public let succeeded: Bool
+    public let enabled: Bool
+    public let service: String?
+    public let rolledBack: Bool
+    public let errorMessage: String?
+
+    public init(
+        succeeded: Bool,
+        enabled: Bool,
+        service: String? = nil,
+        rolledBack: Bool = false,
+        errorMessage: String? = nil
+    ) {
+        self.succeeded = succeeded
+        self.enabled = enabled
+        self.service = service
+        self.rolledBack = rolledBack
+        self.errorMessage = errorMessage
+    }
+}
+
+/// Full snapshot of a network service's proxy configuration, used for rollback
+/// and for restoring the user's original settings when disabling our proxy.
+struct SystemProxySnapshot: Codable, Equatable, Sendable {
+    let web: ParsedProxyEndpoint
+    let secure: ParsedProxyEndpoint
+    let socks: ParsedProxyEndpoint
+    let bypass: [String]
+    let autoProxyEnabled: Bool
+    let autoProxyURL: String
+}
+
+private actor AsyncGate {
+    private var locked = false
+    private var waiters: [CheckedContinuation<Void, Never>] = []
+
+    func acquire() async {
+        if !locked {
+            locked = true
+            return
+        }
+        await withCheckedContinuation { continuation in
+            waiters.append(continuation)
+        }
+    }
+
+    func release() {
+        if waiters.isEmpty {
+            locked = false
+        } else {
+            let next = waiters.removeFirst()
+            next.resume()
+        }
+    }
+}
+
 // MARK: - System proxy service
 
-/// Controls the macOS system HTTP/HTTPS proxy and PAC settings via `networksetup`.
+/// Controls the macOS system HTTP/HTTPS proxy settings via `networksetup`.
+///
+/// Mutating operations are serialized, run as a single shell batch (so at most one
+/// administrator prompt is shown), snapshot the current configuration first, and roll
+/// back to that snapshot if any command fails. The original configuration before the
+/// first successful enable is persisted so disabling restores the user's proxy/PAC
+/// settings instead of wiping them.
 public final class SystemProxyService: @unchecked Sendable {
     public static let shared = SystemProxyService()
 
     public static let networksetupPath = "/usr/sbin/networksetup"
     static let routePath = "/sbin/route"
+    static let shellPath = "/bin/sh"
 
     private let runner: any CommandRunning
+    private let snapshotURL: URL?
+    // Shared across every service instance (including short-lived shutdown services) so
+    // concurrent mutations can never interleave system proxy commands.
+    private static let sharedGate = AsyncGate()
+    private var cachedBackup: StoredBackup?
 
-    public init(runner: any CommandRunning = ProcessCommandRunner()) {
+    public init(runner: any CommandRunning = ProcessCommandRunner(), snapshotURL: URL? = nil) {
         self.runner = runner
+        if let snapshotURL {
+            self.snapshotURL = snapshotURL
+        } else {
+            self.snapshotURL = AppPaths.standard.home.appendingPathComponent("system-proxy-backup.json")
+        }
     }
 
     // MARK: Network service discovery
@@ -311,13 +386,25 @@ public final class SystemProxyService: @unchecked Sendable {
     // MARK: Status
 
     public func status() async -> SystemProxyStatus {
+        await serialized {
+            await self.performStatus()
+        }
+    }
+
+    private func performStatus() async -> SystemProxyStatus {
         guard let service = await primaryNetworkService() else {
             return SystemProxyStatus(enabled: false, host: "", port: 0, bypass: [], networkService: nil)
         }
-        return await status(for: service)
+        return await fetchStatus(for: service)
     }
 
     func status(for service: String) async -> SystemProxyStatus {
+        await serialized {
+            await self.fetchStatus(for: service)
+        }
+    }
+
+    private func fetchStatus(for service: String) async -> SystemProxyStatus {
         let web = await fetchEndpoint(flag: "-getwebproxy", service: service)
         let secure = await fetchEndpoint(flag: "-getsecurewebproxy", service: service)
         let bypassOutput = await readNetworksetup(["-getproxybypassdomains", service])
@@ -400,76 +487,7 @@ public final class SystemProxyService: @unchecked Sendable {
         return domains
     }
 
-    // MARK: Applying settings
-
-    public func enable(host: String, port: Int, bypass: [String]) async throws {
-        guard let service = await primaryNetworkService() else {
-            throw AppError("Unable to determine the primary network service.")
-        }
-        let cleanHost = host.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !cleanHost.isEmpty else { throw AppError("Proxy host must not be empty.") }
-        guard (1...65535).contains(port) else { throw AppError("Proxy port \(port) is out of range.") }
-
-        let cleanBypass = bypass
-            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-            .filter { !$0.isEmpty }
-
-        try await runSetter(["-setwebproxy", service, cleanHost, String(port)])
-        try await runSetter(["-setsecurewebproxy", service, cleanHost, String(port)])
-        try await runSetter(["-setwebproxystate", service, "on"])
-        try await runSetter(["-setsecurewebproxystate", service, "on"])
-        try await runSetter(["-setsocksfirewallproxystate", service, "off"])
-        try await runSetter(["-setautoproxystate", service, "off"])
-        let domains = cleanBypass.isEmpty ? ["Empty"] : cleanBypass
-        try await runSetter(["-setproxybypassdomains", service] + domains)
-    }
-
-    public func disable() async throws {
-        guard let service = await primaryNetworkService() else { return }
-        try await runSetter(["-setwebproxystate", service, "off"])
-        try await runSetter(["-setsecurewebproxystate", service, "off"])
-        try await runSetter(["-setsocksfirewallproxystate", service, "off"])
-        try await runSetter(["-setautoproxystate", service, "off"])
-        try await runSetter(["-setproxybypassdomains", service, "Empty"])
-    }
-
-    public func setEnabled(_ enabled: Bool, host: String, port: Int, bypass: [String]) async throws {
-        if enabled {
-            try await enable(host: host, port: port, bypass: bypass)
-        } else {
-            try await disable()
-        }
-    }
-
-    // MARK: PAC (Auto Proxy)
-
-    /// Enables PAC mode using `url`, disabling the manual web/secure/socks proxies.
-    public func enablePAC(url: String) async throws {
-        guard let service = await primaryNetworkService() else {
-            throw AppError("Unable to determine the primary network service.")
-        }
-        let trimmed = url.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { throw AppError("PAC URL must not be empty.") }
-
-        try await runSetter(["-setautoproxyurl", service, trimmed])
-        try await runSetter(["-setautoproxystate", service, "on"])
-        try await runSetter(["-setwebproxystate", service, "off"])
-        try await runSetter(["-setsecurewebproxystate", service, "off"])
-        try await runSetter(["-setsocksfirewallproxystate", service, "off"])
-    }
-
-    /// Disables PAC (auto proxy) mode.
-    public func disablePAC() async throws {
-        guard let service = await primaryNetworkService() else { return }
-        try await runSetter(["-setautoproxystate", service, "off"])
-    }
-
-    /// Reads the PAC (auto proxy) URL and enabled state for the primary service.
-    public func pacStatus() async -> (enabled: Bool, url: String)? {
-        guard let service = await primaryNetworkService(),
-              let output = await readNetworksetup(["-getautoproxyurl", service]) else {
-            return nil
-        }
+    static func parseAutoProxyOutput(_ output: String) -> (enabled: Bool, url: String) {
         var enabled = false
         var url = ""
         for rawLine in output.split(whereSeparator: \.isNewline) {
@@ -478,28 +496,309 @@ public final class SystemProxyService: @unchecked Sendable {
             let key = line[..<colon].trimmingCharacters(in: .whitespaces).lowercased()
             let value = line[line.index(after: colon)...].trimmingCharacters(in: .whitespaces)
             switch key {
-            case "enabled": enabled = value.lowercased() == "yes"
-            case "url": url = value
-            default: break
+            case "enabled":
+                enabled = value.lowercased() == "yes" || value == "1" || value.lowercased() == "true"
+            case "url":
+                url = value
+            default:
+                break
             }
         }
         return (enabled, url)
     }
 
-    // MARK: Command execution
+    // MARK: Snapshots
 
-    /// Runs a mutating `networksetup` command, retrying through osascript when elevation is required.
-    private func runSetter(_ arguments: [String]) async throws {
-        let direct = try await runner.run(executable: Self.networksetupPath, arguments: arguments, administrator: false)
-        if direct.status == 0 { return }
+    private func readSnapshot(for service: String) async -> SystemProxySnapshot? {
+        guard let webOutput = await readNetworksetup(["-getwebproxy", service]),
+              let secureOutput = await readNetworksetup(["-getsecurewebproxy", service]),
+              let socksOutput = await readNetworksetup(["-getsocksfirewallproxy", service]),
+              let bypassOutput = await readNetworksetup(["-getproxybypassdomains", service]),
+              let autoOutput = await readNetworksetup(["-getautoproxyurl", service])
+        else {
+            return nil
+        }
+        let auto = Self.parseAutoProxyOutput(autoOutput)
+        return SystemProxySnapshot(
+            web: Self.parseProxyOutput(webOutput),
+            secure: Self.parseProxyOutput(secureOutput),
+            socks: Self.parseProxyOutput(socksOutput),
+            bypass: Self.parseBypass(bypassOutput),
+            autoProxyEnabled: auto.enabled,
+            autoProxyURL: auto.url
+        )
+    }
 
-        guard Self.requiresAdministrator(direct) else {
-            throw AppError(Self.errorMessage(arguments: arguments, result: direct))
+    private struct StoredBackup: Codable, Equatable, Sendable {
+        let snapshot: SystemProxySnapshot
+    }
+
+    private func loadBackup() -> SystemProxySnapshot? {
+        if let url = snapshotURL {
+            // Read through to disk so another service instance's enable/disable is visible
+            // instead of serving a stale in-memory copy from before the shared gate.
+            guard let data = try? Data(contentsOf: url),
+                  let stored = try? JSONDecoder().decode(StoredBackup.self, from: data)
+            else {
+                cachedBackup = nil
+                return nil
+            }
+            cachedBackup = stored
+            return stored.snapshot
+        }
+        return cachedBackup?.snapshot
+    }
+
+    private func saveBackup(_ snapshot: SystemProxySnapshot) throws {
+        let stored = StoredBackup(snapshot: snapshot)
+        cachedBackup = stored
+        guard let url = snapshotURL else { return }
+        do {
+            let directory = url.deletingLastPathComponent()
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            let data = try JSONEncoder().encode(stored)
+            try data.write(to: url, options: .atomic)
+            try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+        } catch {
+            cachedBackup = nil
+            throw AppError("Unable to save the current system proxy configuration before changing it: \(error.localizedDescription)")
+        }
+    }
+
+    private func clearBackup() {
+        cachedBackup = nil
+        if let url = snapshotURL {
+            try? FileManager.default.removeItem(at: url)
+        }
+    }
+
+    // MARK: Command construction
+
+    static func enableCommands(service: String, host: String, port: Int, bypass: [String]) -> [[String]] {
+        var commands: [[String]] = [
+            ["-setwebproxy", service, host, String(port)],
+            ["-setsecurewebproxy", service, host, String(port)],
+            ["-setwebproxystate", service, "on"],
+            ["-setsecurewebproxystate", service, "on"],
+            ["-setsocksfirewallproxystate", service, "off"],
+            ["-setautoproxystate", service, "off"],
+        ]
+        let domains = bypass.isEmpty ? ["Empty"] : bypass
+        commands.append(["-setproxybypassdomains", service] + domains)
+        return commands
+    }
+
+    static func disableCommands(service: String) -> [[String]] {
+        [
+            ["-setwebproxystate", service, "off"],
+            ["-setsecurewebproxystate", service, "off"],
+            ["-setsocksfirewallproxystate", service, "off"],
+            ["-setautoproxystate", service, "off"],
+        ]
+    }
+
+    static func restoreCommands(service: String, snapshot: SystemProxySnapshot) -> [[String]] {
+        var commands: [[String]] = []
+
+        func appendEndpoint(_ endpoint: ParsedProxyEndpoint, setProxy: String, setState: String) {
+            if !endpoint.host.isEmpty, endpoint.port > 0 {
+                commands.append([setProxy, service, endpoint.host, String(endpoint.port)])
+            }
+            commands.append([setState, service, endpoint.enabled ? "on" : "off"])
         }
 
-        let elevated = try await runner.run(executable: Self.networksetupPath, arguments: arguments, administrator: true)
-        if elevated.status == 0 { return }
-        throw AppError(Self.errorMessage(arguments: arguments, result: elevated))
+        appendEndpoint(snapshot.web, setProxy: "-setwebproxy", setState: "-setwebproxystate")
+        appendEndpoint(snapshot.secure, setProxy: "-setsecurewebproxy", setState: "-setsecurewebproxystate")
+        appendEndpoint(snapshot.socks, setProxy: "-setsocksfirewallproxy", setState: "-setsocksfirewallproxystate")
+
+        let domains = snapshot.bypass.isEmpty ? ["Empty"] : snapshot.bypass
+        commands.append(["-setproxybypassdomains", service] + domains)
+
+        if !snapshot.autoProxyURL.isEmpty {
+            commands.append(["-setautoproxyurl", service, snapshot.autoProxyURL])
+        }
+        commands.append(["-setautoproxystate", service, snapshot.autoProxyEnabled ? "on" : "off"])
+        return commands
+    }
+
+    /// Builds one shell script that runs all networksetup commands in order, stopping at
+    /// the first failure. Every word is single-quote escaped by `shellCommand`.
+    public static func batchScript(_ commands: [[String]]) -> String {
+        commands
+            .map { ProcessCommandRunner.shellCommand(executable: networksetupPath, arguments: $0) }
+            .joined(separator: " && ")
+    }
+
+    // MARK: Applying settings
+
+    public func enable(host: String, port: Int, bypass: [String]) async throws {
+        let outcome = await serialized {
+            await self.performSetEnabled(true, host: host, port: port, bypass: bypass)
+        }
+        if let error = outcome.error { throw error }
+    }
+
+    public func disable() async throws {
+        let outcome = await serialized {
+            await self.performSetEnabled(false, host: "", port: 0, bypass: [])
+        }
+        if let error = outcome.error { throw error }
+    }
+
+    public func setEnabled(_ enabled: Bool, host: String, port: Int, bypass: [String]) async throws {
+        let outcome = await serialized {
+            await self.performSetEnabled(enabled, host: host, port: port, bypass: bypass)
+        }
+        if let error = outcome.error { throw error }
+    }
+
+    /// Non-throwing variant of `setEnabled` that reports success, rollback and error details.
+    public func apply(enabled: Bool, host: String, port: Int, bypass: [String]) async -> SystemProxyApplyResult {
+        let outcome = await serialized {
+            await self.performSetEnabled(enabled, host: host, port: port, bypass: bypass)
+        }
+        return outcome.result
+    }
+
+    private struct Outcome: Sendable {
+        let result: SystemProxyApplyResult
+        let error: AppError?
+    }
+
+    private func serialized<T: Sendable>(_ body: @Sendable () async -> T) async -> T {
+        await Self.sharedGate.acquire()
+        let value = await body()
+        await Self.sharedGate.release()
+        return value
+    }
+
+    private func performSetEnabled(
+        _ enabled: Bool,
+        host: String,
+        port: Int,
+        bypass: [String]
+    ) async -> Outcome {
+        func failure(_ message: String, service: String? = nil, rolledBack: Bool = false) -> Outcome {
+            Outcome(
+                result: SystemProxyApplyResult(
+                    succeeded: false,
+                    enabled: enabled,
+                    service: service,
+                    rolledBack: rolledBack,
+                    errorMessage: message
+                ),
+                error: AppError(message)
+            )
+        }
+
+        guard let service = await primaryNetworkService() else {
+            if !enabled {
+                return Outcome(
+                    result: SystemProxyApplyResult(succeeded: true, enabled: false, service: nil),
+                    error: nil
+                )
+            }
+            return failure("Unable to determine the primary network service.")
+        }
+
+        var cleanHost = ""
+        var cleanPort = 0
+        var cleanBypass: [String] = []
+        if enabled {
+            cleanHost = host.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !cleanHost.isEmpty else { return failure("Proxy host must not be empty.", service: service) }
+            guard (1...65535).contains(port) else { return failure("Proxy port \(port) is out of range.", service: service) }
+            cleanPort = port
+            cleanBypass = bypass
+                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .filter { !$0.isEmpty }
+        }
+
+        guard let original = await readSnapshot(for: service) else {
+            return failure("Unable to read the current system proxy configuration.", service: service)
+        }
+
+        let previousBackup = loadBackup()
+        var createdBackup = false
+        var commands: [[String]]
+
+        if enabled {
+            if previousBackup == nil {
+                do {
+                    try saveBackup(original)
+                    createdBackup = true
+                } catch {
+                    return failure((error as? AppError)?.message ?? error.localizedDescription, service: service)
+                }
+            }
+            commands = Self.enableCommands(service: service, host: cleanHost, port: cleanPort, bypass: cleanBypass)
+        } else {
+            if let previousBackup {
+                commands = Self.restoreCommands(service: service, snapshot: previousBackup)
+            } else {
+                commands = Self.disableCommands(service: service)
+            }
+        }
+
+        let applyError = await runBatch(commands)
+        if let applyError {
+            // Restore the pre-operation snapshot. If the state did not change (for example
+            // the user simply cancelled the administrator prompt), avoid prompting again.
+            var rolledBack = false
+            var rollbackNote = ""
+            if let current = await readSnapshot(for: service), current == original {
+                rolledBack = true
+            } else {
+                let rollbackCommands = Self.restoreCommands(service: service, snapshot: original)
+                if let rollbackError = await runBatch(rollbackCommands) {
+                    rollbackNote = " Rollback also failed: \(rollbackError.message)"
+                } else {
+                    rolledBack = true
+                }
+            }
+            if createdBackup && rolledBack {
+                clearBackup()
+            }
+            return failure(applyError.message + rollbackNote, service: service, rolledBack: rolledBack)
+        }
+
+        if !enabled {
+            clearBackup()
+        }
+        return Outcome(
+            result: SystemProxyApplyResult(
+                succeeded: true,
+                enabled: enabled,
+                service: service,
+                rolledBack: false,
+                errorMessage: nil
+            ),
+            error: nil
+        )
+    }
+
+    /// Runs a batch of networksetup commands. The whole batch is attempted directly first;
+    /// if that fails for lack of privileges it is retried once with administrator rights.
+    private func runBatch(_ commands: [[String]]) async -> AppError? {
+        guard !commands.isEmpty else { return nil }
+        let script = Self.batchScript(commands)
+        let arguments = ["-c", script]
+
+        do {
+            let direct = try await runner.run(executable: Self.shellPath, arguments: arguments, administrator: false)
+            if direct.status == 0 { return nil }
+            if !Self.requiresAdministrator(direct) {
+                return AppError(Self.errorMessage(arguments: commands.first ?? [], result: direct))
+            }
+
+            let elevated = try await runner.run(executable: Self.shellPath, arguments: arguments, administrator: true)
+            if elevated.status == 0 { return nil }
+            return AppError(Self.errorMessage(arguments: commands.first ?? [], result: elevated))
+        } catch let error as AppError {
+            return error
+        } catch {
+            return AppError(error.localizedDescription)
+        }
     }
 
     static func requiresAdministrator(_ result: CommandResult) -> Bool {

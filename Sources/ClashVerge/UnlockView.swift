@@ -9,6 +9,7 @@ struct UnlockView: View {
     @State private var showEditor = false
     @State private var editorNonce = UUID()
     @State private var pendingDelete: UnlockTestItem?
+    @State private var isRunningAll = false
 
     private let columns = [
         GridItem(.adaptive(minimum: 250, maximum: 340), spacing: 12, alignment: .top)
@@ -57,20 +58,25 @@ struct UnlockView: View {
     @ViewBuilder
     private var headerActions: some View {
         Button {
-            Task { await model.testAllUnlock() }
+            guard !isRunningAll else { return }
+            isRunningAll = true
+            Task {
+                await model.testAllUnlock()
+                isRunningAll = false
+            }
         } label: {
             HStack(spacing: 6) {
-                if isTestingAll {
+                if isRunningAll {
                     ProgressView().controlSize(.mini).scaleEffect(0.66).tint(.white)
                 } else {
                     Image(systemName: "bolt.fill")
                         .font(.system(size: 11, weight: .semibold))
                 }
-                Text(isTestingAll ? l10n.t("tests.unlock.page.actions.testing") : l10n.t("tests.page.actions.testAll"))
+                Text(isRunningAll ? l10n.t("tests.unlock.page.actions.testing") : l10n.t("tests.page.actions.testAll"))
             }
         }
         .buttonStyle(.verge(prominent: true))
-        .disabled(isTestingAll || totalTestCount == 0)
+        .disabled(isRunningAll || totalTestCount == 0)
 
         Button {
             openEditor(nil)
@@ -167,10 +173,6 @@ struct UnlockView: View {
         l10n.t("native.tests.summary", ["yes": "\(passedTestCount)", "total": "\(totalTestCount)"])
     }
 
-    private var isTestingAll: Bool {
-        !model.unlockRunning.isEmpty
-    }
-
     private var deletePresented: Binding<Bool> {
         Binding(
             get: { pendingDelete != nil },
@@ -190,6 +192,7 @@ struct UnlockView: View {
 private struct BuiltInUnlockCard: View {
     @EnvironmentObject private var model: AppModel
     @EnvironmentObject private var l10n: Localization
+    @Environment(\.locale) private var locale
     let provider: UnlockProvider
 
     private var result: UnlockResult? { model.unlockResults[provider.id] }
@@ -208,10 +211,10 @@ private struct BuiltInUnlockCard: View {
             Spacer(minLength: 0)
             Divider().opacity(0.5)
             HStack(spacing: 8) {
-                UnlockTestButton(providerID: provider.id, isRunning: isRunning)
+                UnlockTestButton(providerID: provider.id, name: provider.name, isRunning: isRunning)
                 Spacer(minLength: 4)
                 if let result {
-                    Text(Format.relative(result.testedAt))
+                    Text(Format.relative(result.testedAt, locale: locale))
                         .font(.system(size: 10.5))
                         .foregroundStyle(Color.vergeTextTertiary)
                         .lineLimit(1)
@@ -232,7 +235,7 @@ private struct BuiltInUnlockCard: View {
         HStack(alignment: .top, spacing: 6) {
             UnlockStatusBadge(status: result?.status)
             if let result, !result.detail.isEmpty {
-                Text(result.detail)
+                Text(UnlockDetailText.localize(result.detail, l10n: l10n))
                     .font(.system(size: 11.5))
                     .foregroundStyle(Color.vergeTextSecondary)
                     .lineLimit(2)
@@ -275,7 +278,7 @@ private struct CustomUnlockCard: View {
             Spacer(minLength: 0)
             Divider().opacity(0.5)
             HStack(spacing: 6) {
-                UnlockTestButton(providerID: item.uid, isRunning: isRunning)
+                UnlockTestButton(providerID: item.uid, name: item.name, isRunning: isRunning)
                 Spacer(minLength: 4)
                 Button(action: onEdit) {
                     Image(systemName: "pencil")
@@ -287,6 +290,7 @@ private struct CustomUnlockCard: View {
                 }
                 .buttonStyle(.plain)
                 .help(l10n.t("native.tests.editCustom"))
+                .accessibilityLabel(Text("\(l10n.t("native.tests.editCustom")) \(item.name)"))
                 Button(action: onDelete) {
                     Image(systemName: "trash")
                         .font(.system(size: 11.5, weight: .medium))
@@ -297,6 +301,7 @@ private struct CustomUnlockCard: View {
                 }
                 .buttonStyle(.plain)
                 .help(l10n.t("native.tests.deleteCustom"))
+                .accessibilityLabel(Text("\(l10n.t("native.tests.deleteCustom")) \(item.name)"))
             }
         }
         .padding(13)
@@ -313,7 +318,7 @@ private struct CustomUnlockCard: View {
         HStack(alignment: .top, spacing: 6) {
             UnlockStatusBadge(status: result?.status)
             if let result, !result.detail.isEmpty {
-                Text(result.detail)
+                Text(UnlockDetailText.localize(result.detail, l10n: l10n))
                     .font(.system(size: 11.5))
                     .foregroundStyle(Color.vergeTextSecondary)
                     .lineLimit(2)
@@ -341,6 +346,7 @@ private struct UnlockTestButton: View {
     @EnvironmentObject private var model: AppModel
     @EnvironmentObject private var l10n: Localization
     let providerID: String
+    let name: String
     let isRunning: Bool
 
     var body: some View {
@@ -358,6 +364,7 @@ private struct UnlockTestButton: View {
         }
         .buttonStyle(.verge())
         .disabled(isRunning)
+        .accessibilityLabel(Text("\(l10n.t(isRunning ? "tests.unlock.page.actions.testing" : "tests.components.item.actions.test")) \(name)"))
     }
 }
 
@@ -419,6 +426,79 @@ private enum UnlockStyle {
     }
 }
 
+// MARK: - Detail localization
+
+@MainActor
+private enum UnlockDetailText {
+    /// Keys live under `tests.details.*`; until a catalogue provides them we keep a local zh fallback
+    /// and otherwise show the original core detail text.
+    private static let entries: [String: (key: String, zh: String)] = [
+        "Available": ("tests.details.available", "可用"),
+        "Available via Fast.com": ("tests.details.availableViaFastCom", "可通过 Fast.com 使用"),
+        "Available (from main page)": ("tests.details.availableFromMainPage", "可用（来自主页）"),
+        "Available (region unknown)": ("tests.details.availableRegionUnknown", "可用（地区未知）"),
+        "Available in mainland China": ("tests.details.availableMainlandChina", "中国大陆可用"),
+        "Available in Hong Kong/Macau/Taiwan": ("tests.details.availableHongKongMacauTaiwan", "中国香港/澳门/台湾可用"),
+        "Not available in your region": ("tests.details.notAvailableInRegion", "当前地区不可用"),
+        "Netflix is not available in this region": ("tests.details.notAvailableInRegion", "当前地区不可用"),
+        "Disney+ is not available in this region": ("tests.details.notAvailableInRegion", "当前地区不可用"),
+        "Service not available in your region": ("tests.details.notAvailableInRegion", "当前地区不可用"),
+        "Disney+ is unavailable here": ("tests.details.disneyUnavailable", "此处不可使用 Disney+"),
+        "Unsupported country/region": ("tests.details.unsupportedCountryRegion", "不支持的国家/地区"),
+        "Not yet supported in this region": ("tests.details.notYetSupportedInRegion", "当前地区暂不支持"),
+        "YouTube Premium available": ("tests.details.youtubePremiumAvailable", "YouTube Premium 可用"),
+        "Inconclusive YouTube response": ("tests.details.inconclusiveYouTubeResponse", "无法确定 YouTube 响应"),
+        "Only Netflix originals are available": ("tests.details.originalsOnly", "仅 Netflix 原创内容可用"),
+        "IP banned by Netflix (Fast.com)": ("tests.details.ipBannedNetflix", "IP 被 Netflix 封禁（Fast.com）"),
+        "IP banned by Disney+": ("tests.details.ipBannedDisney", "IP 被 Disney+ 封禁"),
+        "Region blocked": ("tests.details.regionBlocked", "地区受限"),
+        "Region restricted": ("tests.details.regionRestricted", "地区受限"),
+        "Region restricted (code -10403)": ("tests.details.regionRestrictedCode", "地区受限（代码 -10403）"),
+        "Blocked by anti-bot verification": ("tests.details.blockedAntiBot", "被反机器人验证拦截"),
+        "Invalid URL": ("tests.details.invalidUrl", "无效的 URL"),
+        "Unable to reach Netflix": ("tests.details.unreachableNetflix", "无法连接 Netflix"),
+        "Unable to reach TikTok": ("tests.details.unreachableTikTok", "无法连接 TikTok"),
+        "Unable to determine region from trace": ("tests.details.unableToDetermineRegion", "无法从追踪结果判断地区"),
+        "Unable to build Disney+ request": ("tests.details.unableToBuildDisneyRequest", "无法构建 Disney+ 请求"),
+        "Unable to obtain Disney+ device assertion": ("tests.details.unableToObtainDisneyDevice", "无法获取 Disney+ 设备断言"),
+        "Unable to obtain Disney+ token": ("tests.details.unableToObtainDisneyToken", "无法获取 Disney+ 令牌"),
+        "Unable to build Disney+ GraphQL request": ("tests.details.unableToBuildDisneyGraphQL", "无法构建 Disney+ GraphQL 请求"),
+        "Unable to obtain Bahamut device id": ("tests.details.unableToObtainBahamutDevice", "无法获取 Bahamut 设备 ID"),
+        "Unexpected TikTok response": ("tests.details.unexpectedTikTokResponse", "TikTok 响应异常"),
+    ]
+
+    static func localize(_ raw: String, l10n: Localization) -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return "" }
+        let parts = trimmed.components(separatedBy: " · ")
+        let base = parts[0]
+        let suffix = parts.count > 1 ? " · " + parts.dropFirst().joined(separator: " · ") : ""
+
+        if let entry = entries[base] {
+            return localized(entry, fallback: base, l10n: l10n) + suffix
+        }
+        let unknownPrefix = "Unknown provider: "
+        if base.hasPrefix(unknownPrefix) {
+            let identifier = String(base.dropFirst(unknownPrefix.count))
+            let value = localized(("tests.details.unknownProvider", "未知服务：{{name}}"), fallback: "Unknown provider: {{name}}", l10n: l10n)
+            return value.replacingOccurrences(of: "{{name}}", with: identifier) + suffix
+        }
+        return trimmed
+    }
+
+    private static func localized(_ entry: (key: String, zh: String), fallback: String, l10n: Localization) -> String {
+        let value = l10n.t(entry.key)
+        let missing = entry.key.split(separator: ".").last.map(String.init) ?? entry.key
+        if value == missing {
+            if l10n.language == "zh" || l10n.language == "zhtw" {
+                return entry.zh
+            }
+            return fallback
+        }
+        return value
+    }
+}
+
 // MARK: - Custom test editor
 
 private struct CustomTestEditorSheet: View {
@@ -445,7 +525,10 @@ private struct CustomTestEditorSheet: View {
     var body: some View {
         SheetChrome(
             title: l10n.t(isEditing ? "tests.modals.test.title.edit" : "tests.modals.test.title.create"),
-            width: 460
+            width: 460,
+            onClose: {
+                if !saving { dismiss() }
+            }
         ) {
             VStack(spacing: 0) {
                 VStack(alignment: .leading, spacing: 14) {
@@ -472,11 +555,14 @@ private struct CustomTestEditorSheet: View {
                     }
                 }
                 .padding(22)
+                .disabled(saving)
 
                 SheetFooter(
                     primaryTitle: saving ? l10n.t("native.common.working") : l10n.t("shared.actions.save"),
                     primaryDisabled: saving,
-                    onCancel: { dismiss() },
+                    onCancel: {
+                        if !saving { dismiss() }
+                    },
                     onPrimary: { save() }
                 )
             }
@@ -522,10 +608,23 @@ private struct CustomTestEditorSheet: View {
         )
         saving = true
         Task {
-            await model.saveCustomTest(item)
+            var copy = model.verge
+            if let index = copy.testList.firstIndex(where: { $0.uid == item.uid }) {
+                copy.testList[index] = item
+            } else {
+                copy.testList.append(item)
+            }
+            let previousResult = model.unlockResults[item.uid]
+            model.unlockResults.removeValue(forKey: item.uid)
+            let ok = await model.commitVerge(copy, toast: l10n.t("shared.feedback.notifications.common.saveSuccess"))
             saving = false
-            if model.verge.testList.contains(where: { $0.uid == item.uid }) {
+            if ok {
                 dismiss()
+            } else {
+                if let previousResult {
+                    model.unlockResults[item.uid] = previousResult
+                }
+                localError = model.lastErrorMessage ?? l10n.t("tests.modals.test.errors.saveFailed")
             }
         }
     }

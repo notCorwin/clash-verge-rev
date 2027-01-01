@@ -12,7 +12,7 @@
     "system": {
       "title": "Systemeinstellungen",
       "toggles": {
-        "tunMode": "Virtual Network Interface-Modus",
+        "tunMode": "TUN-Modus",
         "systemProxy": "Systemproxy"
       },
       "tooltips": {
@@ -24,30 +24,19 @@
       },
       "notifications": {
         "tunMode": {
-          "autoDisabled": "TUN Mode was disabled because the Network Extension is unavailable",
-          "autoDisableFailed": "TUN-Modus konnte nicht automatisch deaktiviert werden"
+          "autoDisabled": "Der TUN-Modus wurde automatisch deaktiviert, weil die Network Extension nicht verfügbar oder nicht genehmigt ist"
         }
       }
     },
     "proxyControl": {
       "tooltips": {
         "systemProxy": "Ändern Sie die Proxy-Einstellungen des Betriebssystems. Wenn die Aktivierung fehlschlägt, können Sie die Proxy-Einstellungen des Betriebssystems manuell ändern.",
-        "tunMode": "TUN (Network Extension) mode: transparently captures system TCP/UDP/DNS traffic through a macOS system extension, without a root helper or mihomo TUN device.",
-        "tunUnavailable": "TUN mode needs the Clash Verge Network Extension approved in System Settings → General → Login Items & Extensions → Network Extensions."
-      },
-      "actions": {
-        "installService": "Service installieren",
-        "uninstallService": "Dienst deinstallieren",
-        "switchToServiceMode": "In den Dienstmodus wechseln"
+        "tunMode": "TUN-Modus (Network Extension): Leitet TCP-, UDP- und DNS-Datenverkehr transparent über eine macOS-Systemerweiterung weiter – ohne Root-Helfer oder mihomo-TUN-Gerät.",
+        "tunUnavailable": "TUN-Modus und Systemproxy können nicht gleichzeitig aktiv sein. Deaktivieren Sie zuerst die andere Option; der TUN-Modus erfordert außerdem einen signierten Build und die Genehmigung der Network Extension unter Systemeinstellungen → Allgemein → Anmeldeobjekte & Erweiterungen → Netzwerkerweiterungen."
       },
       "fields": {
         "systemProxy": "Systemproxy",
-        "tunMode": "Virtual Network Interface-Modus"
-      },
-      "messages": {
-        "installedCheckProxy": "Der Dienst ist installiert und der Kern läuft über ihn. Prüfen Sie den Systemproxy-Schalter und wiederholen Sie Ihre Änderung, falls sie nicht übernommen wurde.",
-        "installedCoreNotOnService": "Der Dienst ist installiert, der Kern läuft aber nicht über ihn. Prüfen Sie den Kern und versuchen Sie es erneut.",
-        "installedProxyRestored": "Der Dienst ist installiert, der Kern läuft darüber, und Ihre Systemproxy-Änderung wurde angewendet."
+        "tunMode": "TUN-Modus"
       }
     },
     "externalController": {
@@ -244,8 +233,6 @@
           "proxyGroupsDisplayMode": "Anzeigemodus der Proxy-Gruppen",
           "showOutboundModesInline": "Ausgangsmodi direkt im Tray-Menü anzeigen",
           "commonTrayIcon": "Standard-Tray-Symbol",
-          "systemProxyTrayIcon": "Systemproxy-Tray-Symbol",
-          "tunTrayIcon": "TUN-Modus-Tray-Symbol",
           "enableTrayIcon": "Tray-Symbol aktivieren",
           "enableTraySpeed": "Tray-Geschwindigkeit aktivieren",
           "pauseRenderTrafficStatsOnBlur": "Rendering der Verkehrsstatistiken bei Fokusverlust pausieren"
@@ -281,8 +268,7 @@
       "fields": {
         "mixed": "Mischter Proxy-Port",
         "socks": "SOCKS-Proxy-Port",
-        "http": "HTTP(S)-Proxy-Port",
-        "redir": "Redir-Transparenter Proxy-Port"
+        "http": "HTTP(S)-Proxy-Port"
       },
       "actions": {
         "random": "Zufälliger Port"
@@ -460,34 +446,15 @@
       }
     },
     "sysproxy": {
-      "title": "Systemproxy-Einstellungen",
       "fieldsets": {
         "currentStatus": "Aktueller Systemproxy"
       },
       "fields": {
-        "enableStatus": "Aktivierungsstatus: ",
         "serverAddr": "Serveradresse: ",
-        "pacUrl": "PAC-Adresse: ",
-        "proxyHost": "Proxy-Host",
-        "usePacMode": "PAC-Modus verwenden",
-        "proxyGuard": "Systemproxy-Schutz",
-        "guardDuration": "Proxy-Schutz-Intervall",
-        "alwaysUseDefaultBypass": "Immer die Standard-Umgehung verwenden",
-        "enableBypassCheck": "Proxy-Bypass-Format prüfen",
-        "proxyBypass": "Proxy-Umgehungseinstellungen: ",
-        "bypass": "Aktuelle Umgehung: ",
-        "pacScriptContent": "PAC-Skriptinhalt"
-      },
-      "tooltips": {
-        "proxyGuard": "Aktivieren Sie diese Option, um zu verhindern, dass andere Software die Proxy-Einstellungen des Betriebssystems ändert."
+        "proxyBypass": "Proxy-Umgehungseinstellungen: "
       },
       "messages": {
-        "durationTooShort": "Das Intervall des Proxy-Daemons darf nicht weniger als 1 Sekunde betragen.",
-        "invalidBypass": "Ungültiges Format für die Proxy-Umgehung",
         "invalidProxyHost": "Ungültiges Format für den Proxy-Host"
-      },
-      "actions": {
-        "editPac": "Bearbeiten PAC"
       }
     },
     "tailscale": {
@@ -529,7 +496,6 @@
       "routes": "Additional device or subnet CIDRs",
       "acceptRoutes": "Accept advertised subnet routes for the listed destinations",
       "mode": "Private routing requires Rule mode. Global and Direct skip these rules.",
-      "tunHint": "Only traffic captured by Mihomo is routed. Enable TUN for apps and private addresses that bypass the system proxy. If this installs the service, save here again to sign in.",
       "conflict": "These ranges overlap local interfaces. Check for another VPN or the Tailscale app before continuing.",
       "override": "Use these routes",
       "starting": "Configuration saved. Starting Tailscale…",
@@ -539,29 +505,6 @@
       "approval": "Waiting for device approval by the network administrator.",
       "authorized": "Signed in. Waiting for Tailscale to finish connecting.",
       "unknown": "Connection unconfirmed. Check the core logs and test a device on your network."
-    },
-    "tun": {
-      "title": "Virtual Network Interface-Modus",
-      "fields": {
-        "stack": "TUN-Modus-Stack",
-        "device": "Gerätename",
-        "autoRoute": "Globale Routing automatisch einstellen",
-        "routeExcludeAddress": "Routen-Ausnahmeadressen",
-        "strictRoute": "Strenges Routing",
-        "autoDetectInterface": "Netzwerkschnittstelle automatisch auswählen",
-        "dnsHijack": "DNS-Hijacking",
-        "dnsMode": "DNS-Modus",
-        "mtu": "Maximale Übertragungseinheit"
-      },
-      "tooltips": {
-        "dnsHijack": "Mehrere DNS-Server durch Kommas trennen",
-        "dnsMode": "Unter macOS verwendet Auto bei aktiviertem Fake-IP-DNS den Modus native; hijack erfordert Strenges Routing unter Windows oder Automatische Umleitung unter Linux"
-      },
-      "messages": {
-        "applied": "Einstellungen angewendet",
-        "invalidRouteExcludeAddress": "Bitte geben Sie einen gültigen CIDR-Block ein",
-        "routeExcludeAddressHint": "Es werden nur IPv4-/IPv6-CIDR-Blöcke unterstützt, z. B. 192.168.0.0/16 oder fd00::/8"
-      }
     },
     "dns": {
       "dialog": {
@@ -692,7 +635,6 @@
         "global": "Globaler Modus",
         "openOrCloseDashboard": "Dashboard öffnen/schließen",
         "toggleSystemProxy": "Systemproxy ein/ausschalten",
-        "toggleTunMode": "TUN-Modus ein/ausschalten",
         "entryLightweightMode": "Leichtgewichtigen Modus betreten",
         "direct": "Direktverbindungs-Modus",
         "reactivateProfiles": "Abonnement erneut aktivieren"
@@ -713,23 +655,11 @@
         "modeUpdateFailed": "Proxy-Modus konnte nicht geändert werden",
         "restartFailed": "Kern konnte nicht neu gestartet werden",
         "startFailed": "Kern konnte nicht gestartet werden",
-        "serviceCoreStopped": "Der vom Dienst ausgeführte Kern wurde unerwartet beendet",
         "stopFailed": "Kern konnte nicht gestoppt werden"
       },
-      "clashService": {
-        "installFailed": "Dienst konnte nicht installiert werden",
-        "uninstallFailed": "Dienst konnte nicht deinstalliert werden",
-        "reinstallFailed": "Dienst konnte nicht neu installiert werden",
-        "repairFailed": "Dienst konnte nicht repariert werden",
-        "sidecarFailed": "Fortsetzung mit Sidecar fehlgeschlagen",
-        "coreAlreadyRunning": "Der Kern kann nicht gestartet werden: Ein Kernprozess läuft bereits. Beenden Sie die zugehörige App oder den verbliebenen Prozess und versuchen Sie es erneut. Wenn das Problem weiterhin besteht, starten Sie den Computer neu."
-      },
       "sysproxy": {
-        "privilegeRequired": "Systemproxy kann nicht gesetzt werden: macOS hat die Änderung mangels Berechtigung abgelehnt. Installieren Sie den Clash-Verge-Dienst; als Administrator können Sie in den erweiterten Optionen unter Systemeinstellungen → Datenschutz & Sicherheit auch die Passwortpflicht für systemweite Einstellungen deaktivieren.",
         "directFallback": "Systemproxy konnte nicht gesetzt werden; der Datenverkehr wurde auf eine direkte Verbindung zurückgesetzt.",
-        "guardStopped": "Der Systemproxy-Wächter wurde nach mehreren Fehlversuchen in Folge gestoppt. Der Systemproxy wird nicht mehr automatisch aufrechterhalten.",
-        "sidecarWhileServiceReady": "Der Systemproxy konnte nicht gesetzt werden: Der Clash-Verge-Dienst ist bereit, der Kern läuft aber noch als Sidecar. Starten Sie den Kern neu, um in den Dienstmodus zu wechseln.",
-        "coreNotReady": "Der Systemproxy konnte nicht aktiviert werden, da der Kern nicht läuft. Starten Sie den Kern (oder installieren/reparieren Sie den Clash-Verge-Dienst) und versuchen Sie es erneut."
+        "coreNotReady": "Der Systemproxy konnte nicht aktiviert werden, da der Kern nicht bereit ist. Warten Sie einen Moment, versuchen Sie es erneut oder prüfen Sie die Kernkonfiguration."
       }
     },
     "notifications": {
@@ -742,14 +672,6 @@
         "coreFallback": "Mihomo Alpha ist nicht mehr in der App enthalten, daher wurde auf den Mihomo-Kern zurückgewechselt. Wählen Sie ihn in den Clash-Kern-Einstellungen erneut aus, um ihn herunterzuladen.",
         "geoDataUpdated": "Geo-Daten wurden aktualisiert"
       },
-      "clashService": {
-        "appDataNotOwned": "Der Dienst hat den Start des Kerns abgelehnt, weil der App-Datenordner auf dem Datenträger nicht Ihrem Konto gehört (häufig, wenn der Benutzerordner auf einem externen Laufwerk liegt). Eine Reparatur des Dienstes behebt das nicht. Führen Sie diesen Befehl im Terminal aus und starten Sie die App danach neu:",
-        "installSuccess": "Service erfolgreich installiert",
-        "permissionWritableReason": "Normale Konten können Kerndateien oder übergeordnete Ordner ändern. Daher verweigert der Dienst die Ausführung mit erhöhten Rechten.",
-        "permissionRejectedReason": "Der Dienst konnte nicht bestätigen, dass die Kerndateien und Ordner für die Ausführung mit erhöhten Rechten sicher sind.",
-        "sidecarFallback": "Der Dienst konnte den Kern nicht starten. Die Anwendung läuft im Sidecar-Modus weiter; der Dienst bleibt nicht verfügbar.",
-        "uninstallSuccess": "Service erfolgreich deinstalliert"
-      },
       "updater": {
         "withClashProxySuccess": "Aktualisierung mit Clash-Proxy erfolgreich",
         "withClashProxyFailed": "Aktualisierung auch mit Clash-Proxy fehlgeschlagen"
@@ -760,10 +682,6 @@
     "clash": {
       "stopping": "Kern wird gestoppt...",
       "restarting": "Kern wird neu gestartet..."
-    },
-    "clashService": {
-      "installing": "Service wird installiert...",
-      "uninstalling": "Service wird deinstalliert..."
     }
   },
   "search": {

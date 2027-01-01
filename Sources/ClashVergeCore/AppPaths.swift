@@ -1,10 +1,39 @@
 import Foundation
+import Darwin
 
 /// Every location the native app reads or writes.
 ///
 /// The layout intentionally matches the previous Clash Verge data directory on macOS
 /// (`~/Library/Application Support/io.github.clash-verge-rev.clash-verge-rev`), so an
 /// existing installation keeps its profiles, settings, and core binaries.
+enum SecureFileSystem {
+    static func ensureDirectory(_ url: URL, permissions: Int = 0o700) throws {
+        let fm = FileManager.default
+        var missing: [URL] = []
+        var probe = url.standardizedFileURL
+        while !fm.fileExists(atPath: probe.path) {
+            missing.append(probe)
+            let parent = probe.deletingLastPathComponent()
+            if parent.path == probe.path { break }
+            probe = parent
+        }
+        try fm.createDirectory(at: url, withIntermediateDirectories: true)
+        // Tighten only directories we created plus the requested final directory;
+        // never chmod existing system/user ancestors.
+        for directory in missing {
+            try fm.setAttributes([.posixPermissions: permissions], ofItemAtPath: directory.path)
+        }
+        try fm.setAttributes([.posixPermissions: permissions], ofItemAtPath: url.path)
+    }
+
+    static func isRegularExecutableFile(_ url: URL) -> Bool {
+        var info = stat()
+        guard stat(url.path, &info) == 0 else { return false }
+        guard (info.st_mode & 0o170000) == 0o100000 else { return false }
+        return access(url.path, X_OK) == 0
+    }
+}
+
 public struct AppPaths: Sendable, Equatable {
     public static let releaseBundleID = "io.github.clash-verge-rev.clash-verge-rev"
     public static let developmentBundleID = "io.github.clash-verge-rev.clash-verge-rev.dev"
@@ -12,12 +41,39 @@ public struct AppPaths: Sendable, Equatable {
     public let home: URL
     public let isDevelopment: Bool
 
+    static func resolveDevelopment(
+        environment: [String: String],
+        runningInAppBundle: Bool,
+        isDebugBuild: Bool
+    ) -> Bool {
+        if environment["CLASH_VERGE_DEV"] == "1" { return true }
+        if let home = environment["CLASH_VERGE_HOME"], !home.isEmpty { return true }
+        // `swift run` / `make run` execute a bare binary; debug `.app` bundles
+        // built by `scripts/build-app.sh debug` are also development builds.
+        if !runningInAppBundle { return true }
+        return isDebugBuild
+    }
+
+    private static func environmentValue(_ key: String) -> String? {
+        guard let raw = getenv(key) else { return nil }
+        return String(cString: raw)
+    }
+
     public init(home: URL? = nil, isDevelopment: Bool? = nil) {
-        let env = ProcessInfo.processInfo.environment
+        var env: [String: String] = [:]
+        if let value = Self.environmentValue("CLASH_VERGE_DEV") { env["CLASH_VERGE_DEV"] = value }
+        if let value = Self.environmentValue("CLASH_VERGE_HOME") { env["CLASH_VERGE_HOME"] = value }
         let runningInAppBundle = Bundle.main.bundleURL.pathExtension == "app"
-        // `swift run` / `make run` execute a bare binary, so they use the isolated `.dev`
-        // data directory unless the caller explicitly opts into the release location.
-        let dev = isDevelopment ?? (env["CLASH_VERGE_DEV"] == "1" || env["CLASH_VERGE_HOME"] != nil || !runningInAppBundle)
+        #if DEBUG
+        let isDebugBuild = true
+        #else
+        let isDebugBuild = _isDebugAssertConfiguration()
+        #endif
+        let dev = isDevelopment ?? Self.resolveDevelopment(
+            environment: env,
+            runningInAppBundle: runningInAppBundle,
+            isDebugBuild: isDebugBuild
+        )
         self.isDevelopment = dev
 
         if let home {
@@ -59,18 +115,28 @@ public struct AppPaths: Sendable, Equatable {
     }
 
     public func ensureDirectories() throws {
-        let fm = FileManager.default
-        for directory in [home, profilesDirectory, logsDirectory, iconsDirectory, backupsDirectory] {
-            try fm.createDirectory(at: directory, withIntermediateDirectories: true)
+        for directory in [home, profilesDirectory, logsDirectory, iconsDirectory, coreDirectory, backupsDirectory] {
+            try SecureFileSystem.ensureDirectory(directory, permissions: 0o700)
         }
     }
 
-    /// Finds a usable mihomo binary. An explicit `CLASH_VERGE_CORE` always wins.
+    private static func isValidCoreExecutable(_ url: URL) -> Bool {
+        do {
+            try CoreManager.validateExecutable(at: url)
+            return true
+        } catch {
+            return false
+        }
+    }
+
+    /// Finds a usable mihomo binary. An explicit `CLASH_VERGE_CORE` always wins and,
+    /// when invalid, returns `nil` rather than silently falling back to other candidates.
+    /// Other candidates that fail Mach-O/architecture/signature validation are skipped.
     public func locateCore(named name: String = "verge-mihomo") -> URL? {
-        let env = ProcessInfo.processInfo.environment
-        if let explicit = env["CLASH_VERGE_CORE"], !explicit.isEmpty {
+        if let explicit = Self.environmentValue("CLASH_VERGE_CORE"), !explicit.isEmpty {
             let url = URL(fileURLWithPath: (explicit as NSString).expandingTildeInPath)
-            if FileManager.default.isExecutableFile(atPath: url.path) { return url }
+            guard Self.isValidCoreExecutable(url) else { return nil }
+            return url.standardizedFileURL
         }
 
         var candidates: [URL] = []
@@ -90,24 +156,34 @@ public struct AppPaths: Sendable, Equatable {
         candidates.append(coreDirectory.appendingPathComponent("mihomo"))
         candidates.append(coreDirectory.appendingPathComponent(name))
         candidates.append(downloadedCoresDirectory.appendingPathComponent(name))
-        candidates.append(URL(fileURLWithPath: "/opt/homebrew/bin/mihomo"))
-        candidates.append(URL(fileURLWithPath: "/usr/local/bin/mihomo"))
-        candidates.append(URL(fileURLWithPath: "/usr/bin/mihomo"))
-        // Development checkouts: the repository root may contain a staged sidecar.
-        let cwd = URL(fileURLWithPath: FileManager.default.currentDirectoryPath, isDirectory: true)
-        candidates.append(cwd.appendingPathComponent("Resources/\(name)"))
-        candidates.append(cwd.appendingPathComponent("bin/\(name)"))
 
-        if let path = env["PATH"] {
-            for directory in path.split(separator: ":") {
-                candidates.append(URL(fileURLWithPath: String(directory)).appendingPathComponent(name))
-                candidates.append(URL(fileURLWithPath: String(directory)).appendingPathComponent("mihomo"))
+        if isDevelopment {
+            // Development checkouts may stage a sidecar in the repository root and
+            // additionally fall back to Homebrew / PATH.
+            let cwd = URL(fileURLWithPath: FileManager.default.currentDirectoryPath, isDirectory: true)
+            candidates.append(cwd.appendingPathComponent("Resources/\(name)"))
+            candidates.append(cwd.appendingPathComponent("bin/\(name)"))
+            candidates.append(URL(fileURLWithPath: "/opt/homebrew/bin/mihomo"))
+            candidates.append(URL(fileURLWithPath: "/usr/local/bin/mihomo"))
+            candidates.append(URL(fileURLWithPath: "/usr/bin/mihomo"))
+            if let path = Self.environmentValue("PATH") {
+                for directory in path.split(separator: ":") {
+                    candidates.append(URL(fileURLWithPath: String(directory)).appendingPathComponent(name))
+                    candidates.append(URL(fileURLWithPath: String(directory)).appendingPathComponent("mihomo"))
+                }
             }
+        } else {
+            // Release builds never search the working directory or PATH, which could
+            // be influenced by whoever launched the app. Only fixed system locations
+            // and bundled/app-managed cores are considered.
+            candidates.append(URL(fileURLWithPath: "/opt/homebrew/bin/mihomo"))
+            candidates.append(URL(fileURLWithPath: "/usr/local/bin/mihomo"))
+            candidates.append(URL(fileURLWithPath: "/usr/bin/mihomo"))
         }
 
         var seen = Set<String>()
         for candidate in candidates where seen.insert(candidate.path).inserted {
-            if FileManager.default.isExecutableFile(atPath: candidate.path) {
+            if Self.isValidCoreExecutable(candidate) {
                 return candidate.standardizedFileURL
             }
         }

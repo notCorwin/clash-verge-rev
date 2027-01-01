@@ -305,8 +305,36 @@ extension YAMLValue {
 
 // MARK: Parsing entry point
 
+private let yamlDefaultAliasNodeBudget = 1_000_000
+private let yamlDefaultAliasDepthLimit = 128
+let yamlDefaultAliasByteBudget = 64 * 1024 * 1024
+
+private func yamlDocumentMarker(_ raw: String) -> (kind: String, rest: String)? {
+    guard raw.hasPrefix("---") || raw.hasPrefix("...") else { return nil }
+    if raw.count == 3 { return (String(raw.prefix(3)), "") }
+    let fourthIndex = raw.index(raw.startIndex, offsetBy: 3)
+    let fourth = raw[fourthIndex]
+    guard fourth == " " || fourth == "\t" else { return nil }
+    let rest = String(raw.dropFirst(3)).trimmingCharacters(in: CharacterSet(charactersIn: " \t"))
+    return (String(raw.prefix(3)), rest)
+}
+
 extension YAMLValue {
     public static func parse(_ text: String) throws -> YAMLValue {
+        try parse(
+            text,
+            aliasNodeBudget: yamlDefaultAliasNodeBudget,
+            aliasDepthLimit: yamlDefaultAliasDepthLimit,
+            aliasByteBudget: yamlDefaultAliasByteBudget
+        )
+    }
+
+    static func parse(
+        _ text: String,
+        aliasNodeBudget: Int,
+        aliasDepthLimit: Int,
+        aliasByteBudget: Int = yamlDefaultAliasByteBudget
+    ) throws -> YAMLValue {
         guard text.utf8.count <= 20 * 1024 * 1024 else {
             throw YAMLError("YAML document is too large")
         }
@@ -325,6 +353,7 @@ extension YAMLValue {
 
         // Skip leading blank lines, comments, directives, and a leading document marker.
         var startIndex = 0
+        var sawDocumentStart = false
         while startIndex < rawLines.count {
             let line = rawLines[startIndex]
             let trimmed = line.trimmingCharacters(in: .whitespaces)
@@ -332,17 +361,16 @@ extension YAMLValue {
                 startIndex += 1
                 continue
             }
-            if trimmed == "---" {
-                startIndex += 1
-                continue
-            }
-            if trimmed.hasPrefix("--- ") || trimmed.hasPrefix("---\t") {
-                let rest = String(trimmed.dropFirst(3)).trimmingCharacters(in: .whitespaces)
-                if rest.isEmpty {
+            if let marker = yamlDocumentMarker(line), marker.kind == "---" {
+                if sawDocumentStart {
+                    throw YAMLError(line: startIndex + 1, message: "Multiple YAML documents are not supported")
+                }
+                sawDocumentStart = true
+                if marker.rest.isEmpty || marker.rest.hasPrefix("#") {
                     startIndex += 1
                     continue
                 }
-                rawLines[startIndex] = rest
+                rawLines[startIndex] = marker.rest
             }
             break
         }
@@ -351,16 +379,23 @@ extension YAMLValue {
         if startIndex < rawLines.count {
             for index in startIndex..<rawLines.count {
                 let raw = rawLines[index]
-                let trimmedRight = raw.trimmingCharacters(in: CharacterSet(charactersIn: " \t"))
-                if !lines.isEmpty && (trimmedRight == "..." || trimmedRight == "---") {
-                    // Document end / next document marker at column zero.
-                    break
+                if let marker = yamlDocumentMarker(raw) {
+                    if marker.kind == "..." {
+                        if marker.rest.isEmpty || marker.rest.hasPrefix("#") {
+                            // Explicit document end. Preserve the historical behavior
+                            // of ignoring anything that follows it.
+                            break
+                        }
+                    } else {
+                        throw YAMLError(line: index + 1, message: "Multiple YAML documents are not supported")
+                    }
                 }
                 lines.append(YAMLLine(raw: raw, number: index + 1))
             }
         }
         guard !lines.isEmpty else { return .null }
-        var parser = YAMLParser(lines: lines)
+        let budget = YAMLAliasBudget(maxNodes: aliasNodeBudget, maxDepth: aliasDepthLimit, maxBytes: aliasByteBudget)
+        var parser = YAMLParser(lines: lines, aliasBudget: budget)
         return try parser.parseDocument()
     }
 }
@@ -463,6 +498,9 @@ private func yamlFindMappingColon(_ s: String) -> String.Index? {
                 }
             }
         } else {
+            if ch == "#" && (i == s.startIndex || prevWasSpace) {
+                return nil
+            }
             if (ch == "\"" || ch == "'") && (i == s.startIndex || prevWasSpace || depth > 0) {
                 quote = ch
             } else if ch == "[" || ch == "{" {
@@ -504,6 +542,58 @@ private func yamlIsBlockScalarHeader(_ s: String) -> Bool {
         }
     }
     return true
+}
+
+private func yamlFoldQuotedLineBreak(_ s: String, index i: inout String.Index, output: inout String) {
+    while let last = output.last, last == " " || last == "\t" {
+        output.removeLast()
+    }
+    i = s.index(after: i)
+    var blankLines = 0
+    while true {
+        var j = i
+        while j < s.endIndex && (s[j] == " " || s[j] == "\t") {
+            j = s.index(after: j)
+        }
+        if j < s.endIndex && s[j] == "\n" {
+            blankLines += 1
+            i = s.index(after: j)
+            continue
+        }
+        i = j
+        break
+    }
+    if blankLines == 0 {
+        output.append(" ")
+    } else {
+        output.append(String(repeating: "\n", count: blankLines))
+    }
+}
+
+private func yamlFoldQuotedLineBreak(_ chars: [Character], index i: inout Int, output: inout String) {
+    while let last = output.last, last == " " || last == "\t" {
+        output.removeLast()
+    }
+    i += 1
+    var blankLines = 0
+    while true {
+        var j = i
+        while j < chars.count && (chars[j] == " " || chars[j] == "\t") {
+            j += 1
+        }
+        if j < chars.count && chars[j] == "\n" {
+            blankLines += 1
+            i = j + 1
+            continue
+        }
+        i = j
+        break
+    }
+    if blankLines == 0 {
+        output.append(" ")
+    } else {
+        output.append(String(repeating: "\n", count: blankLines))
+    }
 }
 
 private func yamlParseQuotedStringPrefix(_ s: String) -> (value: String, end: String.Index)? {
@@ -553,7 +643,7 @@ private func yamlParseQuotedStringPrefix(_ s: String) -> (value: String, end: St
                         output.append(escape)
                     }
                 case "\n":
-                    while i < s.endIndex && (s[i] == " " || s[i] == "\t") {
+                    while i < s.endIndex && (s[i] == " " || s[i] == "\t" || s[i] == "\n") {
                         i = s.index(after: i)
                     }
                 default:
@@ -562,10 +652,10 @@ private func yamlParseQuotedStringPrefix(_ s: String) -> (value: String, end: St
                 continue
             }
             if ch == "\n" {
-                output.append(" ")
-            } else {
-                output.append(ch)
+                yamlFoldQuotedLineBreak(s, index: &i, output: &output)
+                continue
             }
+            output.append(ch)
             i = s.index(after: i)
         }
         return nil
@@ -581,12 +671,152 @@ private func yamlParseQuotedStringPrefix(_ s: String) -> (value: String, end: St
                 }
                 return (output, next)
             }
+            if ch == "\n" {
+                yamlFoldQuotedLineBreak(s, index: &i, output: &output)
+                continue
+            }
             output.append(ch)
             i = s.index(after: i)
         }
         return nil
     }
     return nil
+}
+
+private func yamlParseQuotedStringAt(_ chars: [Character], from start: Int) -> (value: String, end: Int)? {
+    guard start >= 0, start < chars.count else { return nil }
+    let first = chars[start]
+    var i = start + 1
+    var output = String()
+    if first == "\"" {
+        while i < chars.count {
+            let ch = chars[i]
+            if ch == "\"" {
+                return (output, i + 1)
+            }
+            if ch == "\\" {
+                let next = i + 1
+                guard next < chars.count else { return nil }
+                let escape = chars[next]
+                i = next + 1
+                switch escape {
+                case "n": output.append("\n")
+                case "r": output.append("\r")
+                case "t": output.append("\t")
+                case "0": output.append("\0")
+                case "a": output.append("\u{07}")
+                case "b": output.append("\u{08}")
+                case "f": output.append("\u{0C}")
+                case "v": output.append("\u{0B}")
+                case "e": output.append("\u{1B}")
+                case " ": output.append(" ")
+                case "\"": output.append("\"")
+                case "/": output.append("/")
+                case "\\": output.append("\\")
+                case "N": output.append("\u{0085}")
+                case "_": output.append("\u{00A0}")
+                case "L": output.append("\u{2028}")
+                case "P": output.append("\u{2029}")
+                case "x", "u", "U":
+                    let count = escape == "x" ? 2 : (escape == "u" ? 4 : 8)
+                    var hex = ""
+                    for _ in 0..<count {
+                        guard i < chars.count, chars[i].isHexDigit else { break }
+                        hex.append(chars[i])
+                        i += 1
+                    }
+                    if hex.count == count, let code = UInt32(hex, radix: 16), let scalar = Unicode.Scalar(code) {
+                        output.unicodeScalars.append(scalar)
+                    } else {
+                        output.append(escape)
+                    }
+                case "\n":
+                    while i < chars.count && (chars[i] == " " || chars[i] == "\t" || chars[i] == "\n") {
+                        i += 1
+                    }
+                default:
+                    output.append(escape)
+                }
+                continue
+            }
+            if ch == "\n" {
+                yamlFoldQuotedLineBreak(chars, index: &i, output: &output)
+                continue
+            }
+            output.append(ch)
+            i += 1
+        }
+        return nil
+    } else if first == "'" {
+        while i < chars.count {
+            let ch = chars[i]
+            if ch == "'" {
+                let next = i + 1
+                if next < chars.count && chars[next] == "'" {
+                    output.append("'")
+                    i = next + 1
+                    continue
+                }
+                return (output, next)
+            }
+            if ch == "\n" {
+                yamlFoldQuotedLineBreak(chars, index: &i, output: &output)
+                continue
+            }
+            output.append(ch)
+            i += 1
+        }
+        return nil
+    }
+    return nil
+}
+
+private struct YAMLQuotedClosureScanner {
+    let quote: Character
+    var escaped = false
+    var finished = false
+
+    init(quote: Character) {
+        self.quote = quote
+    }
+
+    mutating func scanFirstChunk(_ text: String) {
+        guard !text.isEmpty else { return }
+        scan(text, from: text.index(after: text.startIndex))
+    }
+
+    mutating func scanContinuation(_ text: String) {
+        // Continuation chunks are joined with a single space. If a trailing
+        // backslash is pending, that inserted space is the escaped character.
+        if escaped { escaped = false }
+        scan(text, from: text.startIndex)
+    }
+
+    private mutating func scan(_ text: String, from start: String.Index) {
+        var i = start
+        while i < text.endIndex {
+            let ch = text[i]
+            if quote == "\"" {
+                if escaped {
+                    escaped = false
+                } else if ch == "\\" {
+                    escaped = true
+                } else if ch == "\"" {
+                    finished = true
+                    return
+                }
+            } else if ch == "'" {
+                let next = text.index(after: i)
+                if next < text.endIndex && text[next] == "'" {
+                    i = text.index(after: next)
+                    continue
+                }
+                finished = true
+                return
+            }
+            i = text.index(after: i)
+        }
+    }
 }
 
 private func yamlParseInteger(_ s: String) -> Int? {
@@ -736,19 +966,23 @@ private func yamlApplyTag(_ tag: String?, to value: YAMLValue) -> YAMLValue {
     }
 }
 
-private func yamlMergeInto(_ result: inout [String: YAMLValue], value: YAMLValue) {
-    if let map = value.objectValue {
+private func yamlMergeInto(_ result: inout [String: YAMLValue], value: YAMLValue, line: Int) throws {
+    switch value {
+    case .object(let map):
         for (key, item) in map where result[key] == nil {
             result[key] = item
         }
-    } else if let items = value.arrayValue {
+    case .array(let items):
         for item in items {
-            if let map = item.objectValue {
-                for (key, entry) in map where result[key] == nil {
-                    result[key] = entry
-                }
+            guard case .object(let map) = item else {
+                throw YAMLError(line: line, message: "Invalid merge key value: expected a mapping or sequence of mappings")
+            }
+            for (key, entry) in map where result[key] == nil {
+                result[key] = entry
             }
         }
+    default:
+        throw YAMLError(line: line, message: "Invalid merge key value: expected a mapping or sequence of mappings")
     }
 }
 
@@ -786,6 +1020,55 @@ private final class YAMLAnchorTable {
     var values: [String: YAMLValue] = [:]
 }
 
+private final class YAMLAliasBudget {
+    let maxDepth: Int
+    var remaining: Int
+    var remainingBytes: Int
+
+    init(maxNodes: Int, maxDepth: Int, maxBytes: Int) {
+        self.maxDepth = max(1, maxDepth)
+        self.remaining = max(0, maxNodes)
+        self.remainingBytes = max(0, maxBytes)
+    }
+
+    func consumeAlias(_ value: YAMLValue, line: Int) throws {
+        try consume(value, depth: 1, line: line)
+    }
+
+    private func charge(_ bytes: Int, line: Int) throws {
+        guard bytes >= 0, bytes <= remainingBytes else {
+            throw YAMLError(line: line, message: "YAML alias expansion is too large")
+        }
+        remainingBytes -= bytes
+    }
+
+    private func consume(_ value: YAMLValue, depth: Int, line: Int) throws {
+        guard depth <= maxDepth else {
+            throw YAMLError(line: line, message: "YAML alias expansion is too deep")
+        }
+        guard remaining > 0 else {
+            throw YAMLError(line: line, message: "YAML alias expansion is too large")
+        }
+        remaining -= 1
+        try charge(16, line: line)
+        switch value {
+        case .string(let text):
+            try charge(text.utf8.count, line: line)
+        case .array(let items):
+            for item in items {
+                try consume(item, depth: depth + 1, line: line)
+            }
+        case .object(let map):
+            for (key, item) in map {
+                try charge(key.utf8.count, line: line)
+                try consume(item, depth: depth + 1, line: line)
+            }
+        default:
+            break
+        }
+    }
+}
+
 private struct YAMLLine {
     var raw: String
     let number: Int
@@ -798,6 +1081,14 @@ private struct YAMLLine {
         return count
     }
 
+    var leadingIndentationContainsTab: Bool {
+        for ch in raw {
+            if ch == " " { continue }
+            return ch == "\t"
+        }
+        return false
+    }
+
     var content: String {
         let chars = Array(raw)
         let start = min(indent, chars.count)
@@ -807,13 +1098,22 @@ private struct YAMLLine {
 
 private struct YAMLParser {
     static let maxNestingDepth = 128
+    static let maxQuotedStringLength = 10_000_000
     var lines: [YAMLLine]
     var pos: Int = 0
     var nestingDepth: Int = 0
     let anchors = YAMLAnchorTable()
+    let aliasBudget: YAMLAliasBudget
 
-    init(lines: [YAMLLine]) {
+    init(lines: [YAMLLine], aliasBudget: YAMLAliasBudget) {
         self.lines = lines
+        self.aliasBudget = aliasBudget
+    }
+
+    func validateIndentation(_ line: YAMLLine) throws {
+        if line.leadingIndentationContainsTab {
+            throw YAMLError(line: line.number, message: "Tabs are not allowed for indentation")
+        }
     }
 
     mutating func skipIgnorable() {
@@ -855,6 +1155,12 @@ private struct YAMLParser {
         skipIgnorable()
         guard pos < lines.count else { return .null }
         let value = try parseBlock(indent: lines[pos].indent)
+        skipIgnorable()
+        if pos < lines.count {
+            let line = lines[pos]
+            try validateIndentation(line)
+            throw YAMLError(line: line.number, message: "Unexpected trailing content")
+        }
         return value
     }
 
@@ -869,14 +1175,16 @@ private struct YAMLParser {
         guard pos < lines.count else { return .null }
         let line = lines[pos]
         if isDocumentBoundary(line) { return .null }
+        try validateIndentation(line)
         if line.indent < indent { return .null }
         let actual = line.indent
         let content = line.content
         if content.isEmpty { return .null }
-        if yamlIsSequenceIndicator(content) {
+        let structural = yamlStripComment(content)
+        if yamlIsSequenceIndicator(structural) {
             return try parseSequence(indent: actual)
         }
-        if yamlFindMappingColon(content) != nil {
+        if yamlFindMappingColon(structural) != nil {
             return try parseMapping(indent: actual)
         }
         pos += 1
@@ -898,12 +1206,13 @@ private struct YAMLParser {
             guard pos < lines.count else { break }
             let line = lines[pos]
             if isDocumentBoundary(line) { break }
+            try validateIndentation(line)
             if line.indent < indent { break }
             if line.indent > indent {
                 throw YAMLError(line: line.number, message: "Unexpected indentation in sequence")
             }
             let content = line.content
-            guard yamlIsSequenceIndicator(content) else { break }
+            guard yamlIsSequenceIndicator(yamlStripComment(content)) else { break }
             let chars = Array(line.raw)
             var restStart = indent + 1
             while restStart < chars.count && (chars[restStart] == " " || chars[restStart] == "\t") {
@@ -913,10 +1222,11 @@ private struct YAMLParser {
             let lineNo = line.number
             let prefixes = yamlExtractPrefixes(rest)
             let remTrim = prefixes.remainder.trimmingCharacters(in: CharacterSet(charactersIn: " \t"))
-            if !remTrim.isEmpty && !remTrim.hasPrefix("#") &&
-                (yamlIsSequenceIndicator(remTrim) || yamlFindMappingColon(remTrim) != nil) {
+            let remStripped = yamlStripComment(remTrim)
+            if !remStripped.isEmpty &&
+                (yamlIsSequenceIndicator(remStripped) || yamlFindMappingColon(remStripped) != nil) {
                 let column = restStart + prefixes.offset
-                lines[pos].raw = String(repeating: " ", count: column) + remTrim
+                lines[pos].raw = String(repeating: " ", count: column) + remStripped
                 var value = try parseBlock(indent: column)
                 value = yamlApplyTag(prefixes.tag, to: value)
                 for name in prefixes.anchors { anchors.values[name] = value }
@@ -940,16 +1250,18 @@ private struct YAMLParser {
 
     mutating func parseMapping(indent: Int) throws -> YAMLValue {
         var result: [String: YAMLValue] = [:]
+        var seenKeys = Set<String>()
         while true {
             skipIgnorable()
             guard pos < lines.count else { break }
             let line = lines[pos]
             if isDocumentBoundary(line) { break }
+            try validateIndentation(line)
             if line.indent < indent { break }
             if line.indent > indent {
                 throw YAMLError(line: line.number, message: "Unexpected indentation in mapping")
             }
-            let content = line.content
+            let content = yamlStripComment(line.content)
             if yamlIsSequenceIndicator(content) { break }
             guard let colonIndex = yamlFindMappingColon(content) else { break }
             let keyRaw = String(content[..<colonIndex]).trimmingCharacters(in: CharacterSet(charactersIn: " \t"))
@@ -985,8 +1297,12 @@ private struct YAMLParser {
                     lineNo: lineNo
                 )
             }
+            if seenKeys.contains(key) {
+                throw YAMLError(line: lineNo, message: "Duplicate mapping key '\(key)'")
+            }
+            seenKeys.insert(key)
             if key == "<<" && !keyWasQuoted {
-                yamlMergeInto(&result, value: value)
+                try yamlMergeInto(&result, value: value, line: lineNo)
             } else {
                 result[key] = value
             }
@@ -1038,6 +1354,7 @@ private struct YAMLParser {
                 name.append(ch)
             }
             var value = anchors.values[name] ?? .null
+            try aliasBudget.consumeAlias(value, line: lineNo)
             value = yamlApplyTag(prefixes.tag, to: value)
             for anchor in prefixes.anchors { anchors.values[anchor] = value }
             return value
@@ -1059,7 +1376,7 @@ private struct YAMLParser {
 
         if r.hasPrefix("[") || r.hasPrefix("{") {
             let flowText = try gatherFlow(startingWith: r, lineNo: lineNo)
-            var flowParser = YAMLFlowParser(text: flowText, anchors: anchors, line: lineNo)
+            var flowParser = YAMLFlowParser(text: flowText, anchors: anchors, budget: aliasBudget, line: lineNo)
             var value = try flowParser.parseRoot()
             value = yamlApplyTag(prefixes.tag, to: value)
             for name in prefixes.anchors { anchors.values[name] = value }
@@ -1094,6 +1411,7 @@ private struct YAMLParser {
             }
             guard index < lines.count else { break }
             let next = lines[index]
+            try validateIndentation(next)
             if isDocumentBoundary(next) { break }
             guard next.indent > parentIndent else { break }
             let continuation = yamlStripComment(next.content)
@@ -1114,21 +1432,40 @@ private struct YAMLParser {
     }
 
     mutating func parseQuotedValue(startingWith initial: String, lineNo: Int) throws -> String {
-        var text = initial
-        while true {
-            if let parsed = yamlParseQuotedStringPrefix(text) {
-                return parsed.value
-            }
+        guard let quote = initial.first, quote == "\"" || quote == "'" else {
+            throw YAMLError(line: lineNo, message: "Unterminated quoted string")
+        }
+        var chunks: [String] = [initial]
+        var scanner = YAMLQuotedClosureScanner(quote: quote)
+        scanner.scanFirstChunk(initial)
+        var totalLength = initial.count
+        if totalLength > Self.maxQuotedStringLength {
+            throw YAMLError(line: lineNo, message: "Quoted string too large")
+        }
+        while !scanner.finished {
             guard pos < lines.count else {
                 throw YAMLError(line: lineNo, message: "Unterminated quoted string")
             }
-            let next = lines[pos].raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            let nextLine = lines[pos]
+            try validateIndentation(nextLine)
+            let next = nextLine.raw
             pos += 1
-            text += " " + next
-            if lines.count > 100_000 && text.count > 10_000_000 {
+            scanner.scanContinuation(next)
+            chunks.append(next)
+            totalLength += 1 + next.count
+            if totalLength > Self.maxQuotedStringLength {
                 throw YAMLError(line: lineNo, message: "Quoted string too large")
             }
         }
+        let text = chunks.count == 1 ? chunks[0] : chunks.joined(separator: "\n")
+        guard let parsed = yamlParseQuotedStringPrefix(text) else {
+            throw YAMLError(line: lineNo, message: "Unterminated quoted string")
+        }
+        let trailing = String(text[parsed.end...]).trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trailing.isEmpty && !trailing.hasPrefix("#") {
+            throw YAMLError(line: lineNo, message: "Unexpected content after quoted string")
+        }
+        return parsed.value
     }
 
     mutating func gatherFlow(startingWith first: String, lineNo: Int) throws -> String {
@@ -1203,8 +1540,18 @@ private struct YAMLParser {
                 }
             }
             _ = brokeLine
-            if sawOpen && depth <= 0 && quote == nil { break }
+            if sawOpen && depth <= 0 && quote == nil {
+                var tail = i
+                while tail < chars.count && (chars[tail] == " " || chars[tail] == "\t") {
+                    tail += 1
+                }
+                if tail < chars.count && chars[tail] != "#" {
+                    throw YAMLError(line: lineNo, message: "Unexpected content after flow collection")
+                }
+                break
+            }
             if pos >= lines.count { break }
+            try validateIndentation(lines[pos])
             output.append("\n")
             current = lines[pos].raw
             pos += 1
@@ -1315,11 +1662,13 @@ private struct YAMLFlowParser {
     var index: Int = 0
     var nestingDepth: Int = 0
     let anchors: YAMLAnchorTable
+    let budget: YAMLAliasBudget
     let line: Int
 
-    init(text: String, anchors: YAMLAnchorTable, line: Int) {
+    init(text: String, anchors: YAMLAnchorTable, budget: YAMLAliasBudget, line: Int) {
         self.chars = Array(text)
         self.anchors = anchors
+        self.budget = budget
         self.line = line
     }
 
@@ -1365,7 +1714,9 @@ private struct YAMLFlowParser {
         case "*":
             index += 1
             let name = readToken()
-            return anchors.values[name] ?? .null
+            let value = anchors.values[name] ?? .null
+            try budget.consumeAlias(value, line: line)
+            return value
         default:
             return parsePlainFlowValue()
         }
@@ -1394,12 +1745,10 @@ private struct YAMLFlowParser {
     }
 
     mutating func parseQuoted() throws -> String {
-        let remaining = String(chars[index...])
-        guard let parsed = yamlParseQuotedStringPrefix(remaining) else {
+        guard let parsed = yamlParseQuotedStringAt(chars, from: index) else {
             throw YAMLError(line: line, message: "Unterminated quoted string in flow collection")
         }
-        let consumed = remaining.distance(from: remaining.startIndex, to: parsed.end)
-        index += consumed
+        index = parsed.end
         return parsed.value
     }
 
@@ -1437,6 +1786,7 @@ private struct YAMLFlowParser {
     mutating func parseFlowMapping() throws -> YAMLValue {
         index += 1
         var result: [String: YAMLValue] = [:]
+        var seenKeys = Set<String>()
         while true {
             skipWS()
             guard index < chars.count else {
@@ -1494,8 +1844,16 @@ private struct YAMLFlowParser {
                 }
             }
             if key == "<<" && !keyQuoted {
-                yamlMergeInto(&result, value: value)
+                if seenKeys.contains(key) {
+                    throw YAMLError(line: line, message: "Duplicate mapping key '\(key)'")
+                }
+                seenKeys.insert(key)
+                try yamlMergeInto(&result, value: value, line: line)
             } else if !key.isEmpty || keyQuoted {
+                if seenKeys.contains(key) {
+                    throw YAMLError(line: line, message: "Duplicate mapping key '\(key)'")
+                }
+                seenKeys.insert(key)
                 result[key] = value
             }
             skipWS()
@@ -1643,7 +2001,7 @@ private enum YAMLSerializer {
         if specialLeading.contains(first) { return true }
         for scalar in value.unicodeScalars {
             let code = scalar.value
-            if code < 0x20 || code == 0x7F || code == 0x85 || code == 0x2028 || code == 0x2029 {
+            if code < 0x20 || (code >= 0x7F && code <= 0x9F) || code == 0x2028 || code == 0x2029 {
                 return true
             }
         }
@@ -1682,8 +2040,12 @@ private enum YAMLSerializer {
                 out += "\\0"
             default:
                 let code = scalar.value
-                if code < 0x20 || code == 0x7F {
-                    out += String(format: "\\u%04X", code)
+                if code < 0x20 || (code >= 0x7F && code <= 0x9F) || code == 0x2028 || code == 0x2029 {
+                    if code <= 0xFFFF {
+                        out += String(format: "\\u%04X", code)
+                    } else {
+                        out += String(format: "\\U%08X", code)
+                    }
                 } else {
                     out.unicodeScalars.append(scalar)
                 }

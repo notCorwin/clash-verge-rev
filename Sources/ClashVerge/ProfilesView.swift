@@ -49,7 +49,8 @@ struct ProfilesView: View {
                     .menuStyle(.borderlessButton)
                     .menuIndicator(.hidden)
                     .fixedSize()
-                    .help(l10n.t("native.common.update"))
+                    .help(l10n.t("native.common.more"))
+                    .accessibilityLabel(l10n.t("native.common.more"))
 
                     Button {
                         showImportSheet = true
@@ -259,6 +260,7 @@ struct ProfilesView: View {
 struct ProfileCardView: View {
     @EnvironmentObject private var model: AppModel
     @EnvironmentObject private var l10n: Localization
+    @Environment(\.locale) private var locale
     let profile: ProfileItem
     let isActive: Bool
     let canMoveUp: Bool
@@ -315,6 +317,8 @@ struct ProfileCardView: View {
                 .menuStyle(.borderlessButton)
                 .menuIndicator(.hidden)
                 .fixedSize()
+                .help(l10n.t("native.common.more"))
+                .accessibilityLabel(l10n.t("native.common.more"))
             }
 
             if let extra = profile.extra, extra.total > 0 {
@@ -323,13 +327,13 @@ struct ProfileCardView: View {
 
             HStack(spacing: 12) {
                 if let updated = profile.updated {
-                    Label(Format.relative(Date(timeIntervalSince1970: TimeInterval(updated))), systemImage: "clock")
+                    Label(Format.relative(Date(timeIntervalSince1970: TimeInterval(updated)), locale: locale), systemImage: "clock")
                         .font(.system(size: 11))
                         .foregroundStyle(Color.vergeTextTertiary)
                 }
                 if profile.type == .remote {
                     if let next = nextUpdateDate {
-                        Label("\(l10n.t("native.profiles.nextUpdate")) \(Format.relative(next))", systemImage: "calendar.badge.clock")
+                        Label("\(l10n.t("native.profiles.nextUpdate")) \(Format.relative(next, locale: locale))", systemImage: "calendar.badge.clock")
                             .font(.system(size: 11))
                             .foregroundStyle(Color.vergeTextTertiary)
                             .lineLimit(1)
@@ -395,6 +399,7 @@ struct ProfileCardView: View {
                 }
                 .buttonStyle(.verge())
                 .help(l10n.t("native.profiles.editor.config"))
+                .accessibilityLabel(Text("\(l10n.t("native.profiles.editor.config")) \(profile.name)"))
             }
             .opacity(isActivating ? 0.8 : 1)
         }
@@ -485,7 +490,7 @@ struct ProfileCardView: View {
                     .font(.system(size: 11.5, weight: .medium))
                     .foregroundStyle(Color.vergeTextSecondary)
                 Spacer()
-                Text("\(Format.bytes(used)) / \(Format.bytes(extra.total))")
+                Text("\(Format.bytes(used, locale: locale)) / \(Format.bytes(extra.total, locale: locale))")
                     .font(.system(size: 11.5, weight: .medium))
                     .monospacedDigit()
             }
@@ -499,13 +504,13 @@ struct ProfileCardView: View {
             }
             .frame(height: 6)
             HStack {
-                Text(l10n.t("native.profiles.remaining") + " " + Format.bytes(max(0, extra.total - used)))
+                Text(l10n.t("native.profiles.remaining") + " " + Format.bytes(max(0, extra.total - used), locale: locale))
                     .font(.system(size: 11))
                     .foregroundStyle(Color.vergeTextTertiary)
                 Spacer()
                 if extra.expire > 0 {
                     let date = Date(timeIntervalSince1970: TimeInterval(extra.expire))
-                    Text(expired ? l10n.t("native.profiles.expired") : "\(l10n.t("native.profiles.expires")) \(Format.dateTime(date))")
+                    Text(expired ? l10n.t("native.profiles.expired") : "\(l10n.t("native.profiles.expires")) \(Format.dateTime(date, locale: locale))")
                         .font(.system(size: 11, weight: expired ? .semibold : .regular))
                         .foregroundStyle(expired ? Color.vergeDanger : Color.vergeTextTertiary)
                 } else {
@@ -533,7 +538,6 @@ struct ImportProfileSheet: View {
     @State private var updateInterval = ""
     @State private var useClashProxy = false
     @State private var allowAutoUpdate = true
-    @State private var acceptInvalidCerts = false
     @State private var localError: String?
 
     var body: some View {
@@ -571,7 +575,6 @@ struct ImportProfileSheet: View {
                     VStack(alignment: .leading, spacing: 8) {
                         Toggle(l10n.t("native.profiles.allowAutoUpdate"), isOn: $allowAutoUpdate)
                         Toggle(l10n.t("native.profiles.useClashProxy"), isOn: $useClashProxy)
-                        Toggle(l10n.t("native.profiles.acceptInvalidCerts"), isOn: $acceptInvalidCerts)
                     }
                     .toggleStyle(.switch)
                     .controlSize(.small)
@@ -618,7 +621,6 @@ struct ImportProfileSheet: View {
         if let value = Int(updateInterval.trimmingCharacters(in: .whitespaces)), value > 0 { option.updateInterval = value }
         option.allowAutoUpdate = allowAutoUpdate
         option.selfProxy = useClashProxy
-        option.acceptInvalidCerts = acceptInvalidCerts
         localError = nil
         Task {
             let ok = await model.importRemoteProfile(
@@ -724,7 +726,6 @@ private struct ProfileInfoState: Equatable {
     var timeoutSeconds = "20"
     var allowAutoUpdate = true
     var useClashProxy = false
-    var acceptInvalidCerts = false
 }
 
 private enum EditorPendingAction: Identifiable {
@@ -767,7 +768,6 @@ struct ProfileEditorSheet: View {
     @State private var timeoutSeconds = "20"
     @State private var allowAutoUpdate = true
     @State private var useClashProxy = false
-    @State private var acceptInvalidCerts = false
 
     init(context: ProfileEditorContext) {
         self.context = context
@@ -785,14 +785,17 @@ struct ProfileEditorSheet: View {
         ProfileInfoState(
             name: name, desc: desc, url: url, userAgent: userAgent, updateInterval: updateInterval,
             timeoutSeconds: timeoutSeconds, allowAutoUpdate: allowAutoUpdate,
-            useClashProxy: useClashProxy, acceptInvalidCerts: acceptInvalidCerts
+            useClashProxy: useClashProxy
         )
     }
 
     private var isInfoTab: Bool { selectedTab == .info }
     private var isDirty: Bool {
         if loading { return false }
-        if isInfoTab { return infoBaseline != infoState }
+        if isInfoTab {
+            guard let infoBaseline else { return false }
+            return infoBaseline != infoState
+        }
         return text != originalText
     }
 
@@ -824,6 +827,8 @@ struct ProfileEditorSheet: View {
                         }
                         .pickerStyle(.segmented)
                         .labelsHidden()
+                        .disabled(saving)
+                        .accessibilityLabel(l10n.t("native.profiles.editor.title"))
                     } else {
                         Label(l10n.t(selectedTab.titleKey), systemImage: selectedTab == .script ? "curlybraces" : "square.stack.3d.down.right")
                             .font(.system(size: 12.5, weight: .semibold))
@@ -848,11 +853,13 @@ struct ProfileEditorSheet: View {
                         .frame(maxWidth: .infinity, minHeight: 440)
                 } else if isInfoTab {
                     infoForm
+                        .disabled(saving)
                 } else {
                     VStack(alignment: .leading, spacing: 8) {
                         if let localError { ErrorBanner(message: localError).padding(.horizontal, 22) }
                         CodeEditor(text: $text, minHeight: 430)
                             .padding(.horizontal, 22)
+                            .disabled(saving)
                         if selectedTab == .script && !context.isGlobal {
                             Text(l10n.t("profiles.modals.editor.enhance.order"))
                                 .font(.system(size: 11))
@@ -942,7 +949,6 @@ struct ProfileEditorSheet: View {
                     VStack(alignment: .leading, spacing: 9) {
                         Toggle(l10n.t("native.profiles.allowAutoUpdate"), isOn: $allowAutoUpdate)
                         Toggle(l10n.t("native.profiles.useClashProxy"), isOn: $useClashProxy)
-                        Toggle(l10n.t("native.profiles.acceptInvalidCerts"), isOn: $acceptInvalidCerts)
                     }
                     .toggleStyle(.switch)
                     .controlSize(.small)
@@ -970,6 +976,7 @@ struct ProfileEditorSheet: View {
     }
 
     private func requestAction(_ action: EditorPendingAction) {
+        guard !saving else { return }
         if isDirty {
             pendingAction = action
         } else {
@@ -989,12 +996,14 @@ struct ProfileEditorSheet: View {
     }
 
     private func loadCurrentTab() async {
+        guard !saving else { return }
         let tab = selectedTab
         let context = self.context
         loading = true
         localError = nil
         infoError = nil
         saved = false
+        if tab == .info { infoBaseline = nil }
         defer {
             if selectedTab == tab { loading = false }
         }
@@ -1024,7 +1033,6 @@ struct ProfileEditorSheet: View {
             timeoutSeconds = item.option?.timeoutSeconds.map(String.init) ?? "20"
             allowAutoUpdate = item.option?.allowAutoUpdate ?? true
             useClashProxy = item.option?.selfProxy ?? false
-            acceptInvalidCerts = item.option?.acceptInvalidCerts ?? false
             infoBaseline = infoState
         case .config:
             guard let content = await model.readProfileFile(uid: profileUID) else {
@@ -1047,63 +1055,70 @@ struct ProfileEditorSheet: View {
         }
     }
 
+    private func finishInfoSave(_ snapshot: ProfileInfoState) {
+        infoBaseline = snapshot
+        if infoState == snapshot {
+            withAnimation { saved = true }
+        } else {
+            saved = false
+        }
+    }
+
     private func save() async {
-        guard !saving else { return }
+        guard !saving, !loading else { return }
         saving = true
         localError = nil
         infoError = nil
         defer { saving = false }
         if selectedTab == .info {
             guard let profileUID = context.profileUID else { return }
-            let trimmedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
+            let snapshot = infoState
+            let trimmedName = snapshot.name.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !trimmedName.isEmpty else {
                 infoError = l10n.t("native.profiles.editor.nameRequired")
                 return
             }
             let item = model.profiles.item(uid: profileUID)
             if item?.type == .remote {
-                let trimmedURL = url.trimmingCharacters(in: .whitespacesAndNewlines)
+                let trimmedURL = snapshot.url.trimmingCharacters(in: .whitespacesAndNewlines)
                 guard let parsed = URL(string: trimmedURL), let scheme = parsed.scheme?.lowercased(), ["http", "https"].contains(scheme), parsed.host != nil else {
                     infoError = l10n.t("profiles.page.feedback.errors.invalidUrl")
                     return
                 }
-                let timeoutText = timeoutSeconds.trimmingCharacters(in: .whitespaces)
+                let timeoutText = snapshot.timeoutSeconds.trimmingCharacters(in: .whitespaces)
                 let timeoutValue = timeoutText.isEmpty ? 20 : Int(timeoutText)
                 guard let timeoutValue, (1...60000).contains(timeoutValue) else {
                     infoError = l10n.t("native.profiles.editor.invalidTimeout")
                     return
                 }
-                let intervalText = updateInterval.trimmingCharacters(in: .whitespaces)
+                let intervalText = snapshot.updateInterval.trimmingCharacters(in: .whitespaces)
                 let intervalValue = intervalText.isEmpty ? 0 : Int(intervalText)
                 guard let intervalValue, (0...ProfileUpdateLimits.maxIntervalMinutes).contains(intervalValue) else {
                     infoError = l10n.t("native.profiles.editor.invalidInterval")
                     return
                 }
                 var option = ProfileOption()
-                option.userAgent = userAgent.trimmingCharacters(in: .whitespacesAndNewlines)
+                option.userAgent = snapshot.userAgent.trimmingCharacters(in: .whitespacesAndNewlines)
                 option.timeoutSeconds = timeoutValue
                 option.updateInterval = intervalValue
-                option.allowAutoUpdate = allowAutoUpdate
-                option.selfProxy = useClashProxy
-                option.acceptInvalidCerts = acceptInvalidCerts
+                option.allowAutoUpdate = snapshot.allowAutoUpdate
+                option.selfProxy = snapshot.useClashProxy
                 let ok = await model.patchProfile(
                     uid: profileUID,
                     name: trimmedName,
-                    desc: desc,
+                    desc: snapshot.desc,
                     url: trimmedURL,
                     option: option
                 )
                 if ok {
-                    infoBaseline = infoState
-                    withAnimation { saved = true }
+                    finishInfoSave(snapshot)
                 } else {
                     infoError = model.lastErrorMessage ?? l10n.t("native.profiles.saveFailed")
                 }
             } else {
-                let ok = await model.patchProfile(uid: profileUID, name: trimmedName, desc: desc, url: nil, option: nil)
+                let ok = await model.patchProfile(uid: profileUID, name: trimmedName, desc: snapshot.desc, url: nil, option: nil)
                 if ok {
-                    infoBaseline = infoState
-                    withAnimation { saved = true }
+                    finishInfoSave(snapshot)
                 } else {
                     infoError = model.lastErrorMessage ?? l10n.t("native.profiles.saveFailed")
                 }
@@ -1111,26 +1126,34 @@ struct ProfileEditorSheet: View {
             return
         }
 
+        let snapshotText = text
+        let tab = selectedTab
         let ok: Bool
         if let profileUID = context.profileUID {
-            if selectedTab == .config {
-                ok = await model.saveProfileFile(uid: profileUID, contents: text)
+            if tab == .config {
+                ok = await model.saveProfileFile(uid: profileUID, contents: snapshotText)
             } else {
-                let kind = selectedTab.companionKind ?? .merge
+                let kind = tab.companionKind ?? .merge
                 guard let uid = await model.companionUID(profileUID: profileUID, kind: kind) else {
                     localError = l10n.t("native.profiles.saveFailed")
                     return
                 }
-                ok = await model.saveRawFile(uid: uid, contents: text)
+                ok = await model.saveRawFile(uid: uid, contents: snapshotText)
             }
         } else {
             let kind = context.globalKind ?? .merge
             let uid = await model.globalCompanionUID(kind)
-            ok = await model.saveRawFile(uid: uid, contents: text)
+            ok = await model.saveRawFile(uid: uid, contents: snapshotText)
         }
         if ok {
-            originalText = text
-            withAnimation { saved = true }
+            if selectedTab == tab {
+                originalText = snapshotText
+                if text == snapshotText {
+                    withAnimation { saved = true }
+                } else {
+                    saved = false
+                }
+            }
         } else {
             localError = model.lastErrorMessage ?? l10n.t("native.profiles.saveFailed")
         }

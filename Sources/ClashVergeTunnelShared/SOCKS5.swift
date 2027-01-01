@@ -72,28 +72,51 @@ public enum SOCKS5 {
             return true
         }
 
-        /// Parses ATYP + ADDR from `data` starting at `offset`. Returns bytes consumed.
-        fileprivate static func parse(data: Data, offset: Int) -> (address: Address, consumed: Int)? {
-            guard offset < data.count else { return nil }
-            let type = data[offset]
+        fileprivate enum ParseOutcome {
+            case incomplete
+            case invalid
+            case value(address: Address, consumed: Int)
+        }
+
+        /// Reads a byte at a byte offset relative to the start of `data`, regardless of
+        /// whether `data` is a slice with a non-zero `startIndex`.
+        private static func byte(in data: Data, at offset: Int) -> UInt8? {
+            guard offset >= 0, offset < data.count else { return nil }
+            return data[data.startIndex + offset]
+        }
+
+        /// Parses ATYP + ADDR from `data` starting at byte `offset` (relative to
+        /// `data.startIndex`). Returns bytes consumed or a malformed/incomplete outcome.
+        fileprivate static func parse(data: Data, offset: Int) -> ParseOutcome {
+            guard let type = byte(in: data, at: offset) else { return .incomplete }
             let start = offset + 1
             switch type {
             case 0x01:
-                guard data.count >= start + 4 else { return nil }
-                return (.ipv4(Array(data[start..<(start + 4)])), 1 + 4)
+                guard data.count >= start + 4 else { return .incomplete }
+                let lower = data.startIndex + start
+                return .value(address: .ipv4(Array(data[lower..<(lower + 4)])), consumed: 1 + 4)
             case 0x04:
-                guard data.count >= start + 16 else { return nil }
-                return (.ipv6(Array(data[start..<(start + 16)])), 1 + 16)
+                guard data.count >= start + 16 else { return .incomplete }
+                let lower = data.startIndex + start
+                return .value(address: .ipv6(Array(data[lower..<(lower + 16)])), consumed: 1 + 16)
             case 0x03:
-                guard data.count >= start + 1 else { return nil }
-                let length = Int(data[start])
+                guard data.count >= start + 1 else { return .incomplete }
+                let length = Int(byte(in: data, at: start) ?? 0)
+                guard length > 0 else { return .invalid }
                 let nameStart = start + 1
-                guard length > 0, data.count >= nameStart + length else { return nil }
-                guard let name = String(data: data[nameStart..<(nameStart + length)], encoding: .utf8),
-                      !name.isEmpty else { return nil }
-                return (.domain(name), 2 + length)
+                guard data.count >= nameStart + length else { return .incomplete }
+                let lower = data.startIndex + nameStart
+                let nameData = Data(data[lower..<(lower + length)])
+                guard let name = String(data: nameData, encoding: .utf8),
+                      !name.isEmpty,
+                      !name.unicodeScalars.contains(where: { scalar in
+                          scalar.value == 0 || scalar.value < 0x20 || scalar.value == 0x7F
+                      }) else {
+                    return .invalid
+                }
+                return .value(address: .domain(name), consumed: 2 + length)
             default:
-                return nil
+                return .invalid
             }
         }
     }
@@ -157,8 +180,9 @@ public enum SOCKS5 {
 
     public static func parseMethodSelection(_ data: Data) -> ParseResult<UInt8> {
         guard data.count >= 2 else { return .incomplete }
-        guard data[0] == version else { return .invalid }
-        let method = data[1]
+        let base = data.startIndex
+        guard data[base] == version else { return .invalid }
+        let method = data[base + 1]
         guard method == noAuthentication || method == usernamePasswordAuthentication else {
             return .invalid
         }
@@ -178,8 +202,9 @@ public enum SOCKS5 {
 
     public static func parseUsernamePasswordReply(_ data: Data) -> ParseResult<Bool> {
         guard data.count >= 2 else { return .incomplete }
-        guard data[0] == 0x01 else { return .invalid }
-        return .value(data[1] == 0x00)
+        let base = data.startIndex
+        guard data[base] == 0x01 else { return .invalid }
+        return .value(data[base + 1] == 0x00)
     }
 
     public static func connectRequest(to address: Address, port: UInt16) -> Data? {
@@ -200,18 +225,23 @@ public enum SOCKS5 {
 
     public static func parseReply(_ data: Data) -> ParseResult<Reply> {
         guard data.count >= 4 else { return .incomplete }
-        guard data[0] == version, data[2] == 0x00 else { return .invalid }
-        let code = data[1]
-        guard let parsed = Address.parse(data: data, offset: 3) else {
-            // The address type byte is present but the type is unknown, or more bytes are needed.
-            if data.count >= 4, ![0x01, 0x03, 0x04].contains(data[3]) { return .invalid }
+        let base = data.startIndex
+        guard data[base] == version, data[base + 2] == 0x00 else { return .invalid }
+        let code = data[base + 1]
+        let parsed: Address.ParseOutcome = Address.parse(data: data, offset: 3)
+        switch parsed {
+        case .incomplete:
             return .incomplete
+        case .invalid:
+            return .invalid
+        case .value(let address, let addressLength):
+            let portOffset = 3 + addressLength
+            guard data.count >= portOffset + 2 else { return .incomplete }
+            let portIndex = base + portOffset
+            let port = UInt16(data[portIndex]) << 8 | UInt16(data[portIndex + 1])
+            let consumed = portOffset + 2
+            return .value(Reply(code: code, address: address, port: port, consumedLength: consumed))
         }
-        let portOffset = 3 + parsed.consumed
-        guard data.count >= portOffset + 2 else { return .incomplete }
-        let port = UInt16(data[portOffset]) << 8 | UInt16(data[portOffset + 1])
-        let consumed = portOffset + 2
-        return .value(Reply(code: code, address: parsed.address, port: port, consumedLength: consumed))
     }
 
     // MARK: UDP encapsulation
@@ -227,17 +257,27 @@ public enum SOCKS5 {
 
     public static func parseUDPDatagram(_ data: Data) -> ParseResult<UDPDatagram> {
         guard data.count >= 4 else { return .incomplete }
-        guard data[0] == 0x00, data[1] == 0x00 else { return .invalid }
-        guard data[2] == 0x00 else { return .invalid } // fragmentation is not supported
-        guard let parsed = Address.parse(data: data, offset: 3) else {
-            if data.count >= 4, ![0x01, 0x03, 0x04].contains(data[3]) { return .invalid }
+        let base = data.startIndex
+        guard data[base] == 0x00, data[base + 1] == 0x00 else { return .invalid }
+        guard data[base + 2] == 0x00 else { return .invalid } // fragmentation is not supported
+        switch Address.parse(data: data, offset: 3) {
+        case .incomplete:
             return .incomplete
+        case .invalid:
+            return .invalid
+        case .value(let address, let addressLength):
+            let portOffset = 3 + addressLength
+            guard data.count >= portOffset + 2 else { return .incomplete }
+            let portIndex = base + portOffset
+            let port = UInt16(data[portIndex]) << 8 | UInt16(data[portIndex + 1])
+            let payloadStart = portOffset + 2
+            let payload: Data
+            if payloadStart < data.count {
+                payload = Data(data[(base + payloadStart)..<data.endIndex])
+            } else {
+                payload = Data()
+            }
+            return .value(UDPDatagram(address: address, port: port, payload: payload))
         }
-        let portOffset = 3 + parsed.consumed
-        guard data.count >= portOffset + 2 else { return .incomplete }
-        let port = UInt16(data[portOffset]) << 8 | UInt16(data[portOffset + 1])
-        let payloadStart = portOffset + 2
-        let payload = payloadStart < data.count ? Data(data[payloadStart..<data.count]) : Data()
-        return .value(UDPDatagram(address: parsed.address, port: port, payload: payload))
     }
 }

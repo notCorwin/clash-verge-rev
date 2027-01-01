@@ -1,4 +1,6 @@
 import Foundation
+import CryptoKit
+import Darwin
 
 // MARK: - Shared constants
 
@@ -6,7 +8,6 @@ public enum ClashDefaults {
     public static let mixedPort = 7897
     public static let socksPort = 7898
     public static let httpPort = 7899
-    public static let redirPort = 7895
     public static let controllerHost = "127.0.0.1"
     public static let controllerPort = 9097
     public static let controllerAddress = "\(controllerHost):\(controllerPort)"
@@ -44,6 +45,28 @@ public enum ClashDefaults {
     append: []
 
     delete: []
+    """
+    public static let defaultDNSConfigTemplate = """
+    dns:
+      enable: true
+      listen: 127.0.0.1:1053
+      ipv6: true
+      enhanced-mode: fake-ip
+      fake-ip-range: 198.18.0.1/16
+      fake-ip-filter:
+        - "*.lan"
+        - "*.local"
+        - "localhost.ptlogin2.qq.com"
+      default-nameserver:
+        - 223.5.5.5
+        - 119.29.29.29
+      nameserver:
+        - https://doh.pub/dns-query
+        - https://dns.alidns.com/dns-query
+      fallback:
+        - https://dns.google/dns-query
+        - https://cloudflare-dns.com/dns-query
+    hosts: {}
     """
 }
 
@@ -160,6 +183,9 @@ public struct VergeThemeSettings: Equatable, Sendable {
     public var warningColor: String?
     public var successColor: String?
     public var fontFamily: String?
+    public var cssInjection: String?
+    /// Unknown keys from `theme_setting` (preserved across round trips).
+    public var extra: [String: YAMLValue] = [:]
 
     public init() {}
 
@@ -174,10 +200,17 @@ public struct VergeThemeSettings: Equatable, Sendable {
         warningColor = map["warning_color"]?.stringValue
         successColor = map["success_color"]?.stringValue
         fontFamily = map["font_family"]?.stringValue
+        cssInjection = map["css_injection"]?.stringValue
+        let known: Set<String> = [
+            "primary_color", "secondary_color", "primary_text", "secondary_text",
+            "info_color", "error_color", "warning_color", "success_color",
+            "font_family", "css_injection",
+        ]
+        extra = map.filter { !known.contains($0.key) }
     }
 
     func yaml() -> YAMLValue {
-        var map: [String: YAMLValue] = [:]
+        var map: [String: YAMLValue] = extra
         if let primaryColor { map["primary_color"] = .string(primaryColor) }
         if let secondaryColor { map["secondary_color"] = .string(secondaryColor) }
         if let primaryText { map["primary_text"] = .string(primaryText) }
@@ -187,6 +220,7 @@ public struct VergeThemeSettings: Equatable, Sendable {
         if let warningColor { map["warning_color"] = .string(warningColor) }
         if let successColor { map["success_color"] = .string(successColor) }
         if let fontFamily { map["font_family"] = .string(fontFamily) }
+        if let cssInjection { map["css_injection"] = .string(cssInjection) }
         return .object(map)
     }
 }
@@ -194,28 +228,55 @@ public struct VergeThemeSettings: Equatable, Sendable {
 public struct TailscaleSettings: Equatable, Sendable {
     public var enabled: Bool = false
     public var hostname: String = ""
+    public var controlURL: String = ""
+    public var magicDNS: String = ""
+    public var defaultRanges: Bool = false
+    public var routes: [String] = []
+    /// Old Clash Verge defaulted a missing `accept_routes` to `false`.
+    public var acceptRoutes: Bool = false
     public var exitNodeMode: String = "off"
     public var exitNode: String = ""
-    public var acceptRoutes: Bool = true
+    public var exitNodeAllowLANAccess: Bool = true
+    /// Unknown keys from `tailscale` (preserved across round trips).
+    public var extra: [String: YAMLValue] = [:]
+
     public init() {}
 
     init(yaml: YAMLValue?) {
         guard let map = yaml?.objectValue else { return }
         enabled = map["enabled"]?.boolValue ?? false
         hostname = map["hostname"]?.stringValue ?? ""
+        controlURL = map["control_url"]?.stringValue ?? ""
+        magicDNS = map["magic_dns"]?.stringValue ?? ""
+        defaultRanges = map["default_ranges"]?.boolValue ?? false
+        routes = map["routes"]?.arrayValue?.compactMap(\.stringValue) ?? []
+        acceptRoutes = map["accept_routes"]?.boolValue ?? false
         exitNodeMode = map["exit_node_mode"]?.stringValue ?? "off"
         exitNode = map["exit_node"]?.stringValue ?? ""
-        acceptRoutes = map["accept_routes"]?.boolValue ?? true
+        exitNodeAllowLANAccess = map["exit_node_allow_lan_access"]?.boolValue ?? true
+        let known: Set<String> = [
+            "enabled", "hostname", "control_url", "magic_dns", "default_ranges",
+            "routes", "accept_routes", "exit_node_mode", "exit_node",
+            "exit_node_allow_lan_access",
+            // Write-only / runtime-only legacy fields are never persisted.
+            "auth_key", "session_id",
+        ]
+        extra = map.filter { !known.contains($0.key) }
     }
 
     func yaml() -> YAMLValue {
-        .object([
-            "enabled": .bool(enabled),
-            "hostname": .string(hostname),
-            "exit_node_mode": .string(exitNodeMode),
-            "exit_node": .string(exitNode),
-            "accept_routes": .bool(acceptRoutes),
-        ])
+        var map: [String: YAMLValue] = extra
+        map["enabled"] = .bool(enabled)
+        map["hostname"] = .string(hostname)
+        map["control_url"] = .string(controlURL)
+        map["magic_dns"] = .string(magicDNS)
+        map["default_ranges"] = .bool(defaultRanges)
+        map["routes"] = .array(routes.map { .string($0) })
+        map["accept_routes"] = .bool(acceptRoutes)
+        map["exit_node_mode"] = .string(exitNodeMode)
+        map["exit_node"] = .string(exitNode)
+        map["exit_node_allow_lan_access"] = .bool(exitNodeAllowLANAccess)
+        return .object(map)
     }
 }
 
@@ -242,15 +303,15 @@ public struct VergeConfig: Equatable, Sendable {
     public var enableAutoLaunch: Bool = false
     public var enableSilentStart: Bool = false
     public var enableSystemProxy: Bool = false
-    public var enableProxyGuard: Bool = false
-    public var enableBypassCheck: Bool = true
     public var enableDnsSettings: Bool = false
+    /// Legacy-compatible per-profile DNS override switch.
     public var profileDnsSettings: [String: Bool] = [:]
+    /// Confirmation digests for `profileDnsSettings`, keyed by profile UID.
+    public var profileDnsConfirmations: [String: String] = [:]
+    /// Unknown per-profile DNS keys preserved across round trips.
+    public var profileDnsExtras: [String: [String: YAMLValue]] = [:]
     public var useDefaultBypass: Bool = true
     public var systemProxyBypass: String = ""
-    public var proxyGuardDuration: Int = 30
-    public var proxyAutoConfig: Bool = false
-    public var pacFileContent: String = ""
     public var proxyHost: String = "127.0.0.1"
     public var themeSetting: VergeThemeSettings = .init()
     public static let defaultWebUIList: [String] = [
@@ -277,8 +338,6 @@ public struct VergeConfig: Equatable, Sendable {
     public var enableAutoBackupSchedule: Bool = false
     public var autoBackupIntervalHours: Int = 24
     public var autoBackupOnChange: Bool = true
-    public var vergeRedirPort: Int = ClashDefaults.redirPort
-    public var vergeRedirEnabled: Bool = false
     public var vergeMixedPort: Int = ClashDefaults.mixedPort
     public var vergeSocksPort: Int = ClashDefaults.socksPort
     public var vergeSocksEnabled: Bool = false
@@ -325,21 +384,23 @@ public struct VergeConfig: Equatable, Sendable {
         enableAutoLaunch = bool("enable_auto_launch", enableAutoLaunch)
         enableSilentStart = bool("enable_silent_start", enableSilentStart)
         enableSystemProxy = bool("enable_system_proxy", enableSystemProxy)
-        enableProxyGuard = bool("enable_proxy_guard", enableProxyGuard)
-        enableBypassCheck = bool("enable_bypass_check", enableBypassCheck)
         enableDnsSettings = bool("enable_dns_settings", enableDnsSettings)
         if let values = map["profile_dns_settings"]?.objectValue {
-            profileDnsSettings = values.reduce(into: [:]) { result, pair in
-                if let enabled = pair.value.objectValue?["enabled"]?.boolValue ?? pair.value.boolValue {
-                    result[pair.key] = enabled
+            for (uid, value) in values {
+                if let object = value.objectValue {
+                    profileDnsSettings[uid] = object["enabled"]?.boolValue ?? false
+                    if let confirmation = object["confirmation"]?.stringValue, !confirmation.isEmpty {
+                        profileDnsConfirmations[uid] = confirmation
+                    }
+                    let extras = object.filter { $0.key != "enabled" && $0.key != "confirmation" }
+                    if !extras.isEmpty { profileDnsExtras[uid] = extras }
+                } else if let enabled = value.boolValue {
+                    profileDnsSettings[uid] = enabled
                 }
             }
         }
         useDefaultBypass = bool("use_default_bypass", useDefaultBypass)
         systemProxyBypass = string("system_proxy_bypass", systemProxyBypass)
-        proxyGuardDuration = int("proxy_guard_duration", proxyGuardDuration)
-        proxyAutoConfig = bool("proxy_auto_config", proxyAutoConfig)
-        pacFileContent = string("pac_file_content", pacFileContent)
         proxyHost = string("proxy_host", proxyHost)
         themeSetting = VergeThemeSettings(yaml: map["theme_setting"])
         webUIList = map["web_ui_list"]?.arrayValue?.compactMap(\.stringValue) ?? webUIList
@@ -374,8 +435,6 @@ public struct VergeConfig: Equatable, Sendable {
         enableAutoBackupSchedule = bool("enable_auto_backup_schedule", enableAutoBackupSchedule)
         autoBackupIntervalHours = min(max(1, int("auto_backup_interval_hours", autoBackupIntervalHours)), 24 * 365)
         autoBackupOnChange = bool("auto_backup_on_change", autoBackupOnChange)
-        vergeRedirPort = int("verge_redir_port", vergeRedirPort)
-        vergeRedirEnabled = bool("verge_redir_enabled", vergeRedirEnabled)
         vergeMixedPort = int("verge_mixed_port", vergeMixedPort)
         vergeSocksPort = int("verge_socks_port", vergeSocksPort)
         vergeSocksEnabled = bool("verge_socks_enabled", vergeSocksEnabled)
@@ -397,15 +456,15 @@ public struct VergeConfig: Equatable, Sendable {
             "app_log_level", "app_log_max_size", "app_log_max_count", "language", "theme_mode", "tray_event",
             "env_type", "start_page", "startup_script", "traffic_graph", "enable_memory_usage", "enable_group_icon",
             "pause_render_traffic_stats_on_blur", "tray_icon", "collapse_navbar", "enable_tun_mode",
-            "enable_auto_launch", "enable_silent_start", "enable_system_proxy", "enable_proxy_guard",
-            "enable_bypass_check", "enable_dns_settings", "profile_dns_settings", "use_default_bypass",
-            "system_proxy_bypass", "proxy_guard_duration", "proxy_auto_config", "pac_file_content", "proxy_host",
+            "enable_auto_launch", "enable_silent_start", "enable_system_proxy",
+            "enable_dns_settings", "profile_dns_settings", "use_default_bypass",
+            "system_proxy_bypass", "proxy_host",
             "theme_setting", "web_ui_list", "clash_core", "hotkeys", "enable_global_hotkey", "home_cards",
             "auto_close_connection", "auto_switch_selector_group", "auto_check_update", "default_latency_test",
             "default_latency_timeout", "enable_auto_delay_detection", "auto_delay_detection_interval_minutes",
             "enable_builtin_enhanced", "proxy_layout_column", "test_list", "auto_log_clean",
-            "enable_auto_backup_schedule", "auto_backup_interval_hours", "auto_backup_on_change", "verge_redir_port",
-            "verge_redir_enabled", "verge_mixed_port", "verge_socks_port", "verge_socks_enabled", "verge_port",
+            "enable_auto_backup_schedule", "auto_backup_interval_hours", "auto_backup_on_change",
+            "verge_mixed_port", "verge_socks_port", "verge_socks_enabled", "verge_port",
             "verge_http_enabled", "enable_tray_speed", "tray_proxy_groups_display_mode", "tray_inline_outbound_modes",
             "enable_auto_light_weight_mode", "auto_light_weight_minutes", "enable_hover_jump_navigator",
             "hover_jump_navigator_delay", "enable_external_controller", "webdav_url", "webdav_username",
@@ -435,18 +494,20 @@ public struct VergeConfig: Equatable, Sendable {
         map["enable_auto_launch"] = .bool(enableAutoLaunch)
         map["enable_silent_start"] = .bool(enableSilentStart)
         map["enable_system_proxy"] = .bool(enableSystemProxy)
-        map["enable_proxy_guard"] = .bool(enableProxyGuard)
-        map["enable_bypass_check"] = .bool(enableBypassCheck)
         map["enable_dns_settings"] = .bool(enableDnsSettings)
         let dnsMap = profileDnsSettings.reduce(into: [String: YAMLValue]()) { result, pair in
-            result[pair.key] = .object(["enabled": .bool(pair.value)])
+            var entry = profileDnsExtras[pair.key] ?? [:]
+            entry["enabled"] = .bool(pair.value)
+            if let confirmation = profileDnsConfirmations[pair.key], !confirmation.isEmpty {
+                entry["confirmation"] = .string(confirmation)
+            } else {
+                entry.removeValue(forKey: "confirmation")
+            }
+            result[pair.key] = .object(entry)
         }
         map["profile_dns_settings"] = .object(dnsMap)
         map["use_default_bypass"] = .bool(useDefaultBypass)
         map["system_proxy_bypass"] = .string(systemProxyBypass)
-        map["proxy_guard_duration"] = .int(proxyGuardDuration)
-        map["proxy_auto_config"] = .bool(proxyAutoConfig)
-        map["pac_file_content"] = .string(pacFileContent)
         map["proxy_host"] = .string(proxyHost)
         map["theme_setting"] = themeSetting.yaml()
         map["web_ui_list"] = .array(webUIList.map { .string($0) })
@@ -472,8 +533,6 @@ public struct VergeConfig: Equatable, Sendable {
         map["enable_auto_backup_schedule"] = .bool(enableAutoBackupSchedule)
         map["auto_backup_interval_hours"] = .int(autoBackupIntervalHours)
         map["auto_backup_on_change"] = .bool(autoBackupOnChange)
-        map["verge_redir_port"] = .int(vergeRedirPort)
-        map["verge_redir_enabled"] = .bool(vergeRedirEnabled)
         map["verge_mixed_port"] = .int(vergeMixedPort)
         map["verge_socks_port"] = .int(vergeSocksPort)
         map["verge_socks_enabled"] = .bool(vergeSocksEnabled)
@@ -496,6 +555,24 @@ public struct VergeConfig: Equatable, Sendable {
     public mutating func setDNSOverride(enabled: Bool, profileUID: String?) {
         if let profileUID {
             profileDnsSettings[profileUID] = enabled
+            if !enabled {
+                profileDnsConfirmations.removeValue(forKey: profileUID)
+            }
+        } else {
+            enableDnsSettings = enabled
+        }
+    }
+
+    /// Sets the override switch together with a confirmation digest. Passing a
+    /// `nil` confirmation clears any previously saved confirmation.
+    public mutating func setDNSOverride(enabled: Bool, profileUID: String?, confirmation: String?) {
+        if let profileUID {
+            profileDnsSettings[profileUID] = enabled
+            if enabled, let confirmation, !confirmation.isEmpty {
+                profileDnsConfirmations[profileUID] = confirmation
+            } else {
+                profileDnsConfirmations.removeValue(forKey: profileUID)
+            }
         } else {
             enableDnsSettings = enabled
         }
@@ -504,6 +581,162 @@ public struct VergeConfig: Equatable, Sendable {
     public func dnsOverrideEnabled(for profileUID: String?) -> Bool {
         if let profileUID, let saved = profileDnsSettings[profileUID] { return saved }
         return enableDnsSettings
+    }
+
+    public func dnsConfirmation(for profileUID: String?) -> String? {
+        guard let profileUID, !profileUID.isEmpty else { return nil }
+        return profileDnsConfirmations[profileUID]
+    }
+
+    /// Computes the old Clash Verge DNS override confirmation digest for a
+    /// profile's provider DNS fields (`nameserver-policy`, etc.).
+    public static func dnsOverrideSource(profileUID: String, profileConfig: YAMLValue) -> String? {
+        guard let dns = profileConfig["dns"]?.objectValue else { return nil }
+        let fields = ["proxy-server-nameserver", "proxy-server-nameserver-policy", "nameserver-policy"]
+        var selected: [String: YAMLValue] = [:]
+        for key in fields {
+            guard let value = dns[key] else { continue }
+            let nonempty: Bool
+            switch value {
+            case .array(let values):
+                nonempty = !values.isEmpty
+            case .object(let values):
+                nonempty = !values.isEmpty
+            case .string(let text):
+                nonempty = !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            default:
+                nonempty = false
+            }
+            if nonempty { selected[key] = value }
+        }
+        guard !selected.isEmpty else { return nil }
+        guard let canonical = CanonicalJSONWriter.string(.object(selected)) else { return nil }
+        var data = Data()
+        data.append(contentsOf: profileUID.utf8)
+        data.append(0)
+        data.append(contentsOf: canonical.utf8)
+        let digest = SHA256.hash(data: data)
+        return digest.map { String(format: "%02x", Int($0)) }.joined()
+    }
+
+    /// True when the saved confirmation matches the profile's current DNS
+    /// fields. Profiles without an identifier cannot be bound to a digest.
+    /// When the profile no longer defines any provider DNS fields (`source == nil`),
+    /// a stale confirmation must not disable an enabled override.
+    public func authorizesDNSOverride(profileUID: String?, profileConfig: YAMLValue?) -> Bool {
+        guard let profileUID, !profileUID.isEmpty, let profileConfig else { return true }
+        guard let source = Self.dnsOverrideSource(profileUID: profileUID, profileConfig: profileConfig) else {
+            return true
+        }
+        return source == profileDnsConfirmations[profileUID]
+    }
+
+    /// Resolves the effective DNS override state including confirmation checks.
+    public func effectiveDNSOverrideEnabled(for profileUID: String?, profileConfig: YAMLValue?) -> Bool {
+        guard dnsOverrideEnabled(for: profileUID) else { return false }
+        return authorizesDNSOverride(profileUID: profileUID, profileConfig: profileConfig)
+    }
+
+    /// Confirms the current provider DNS fields and enables the override.
+    /// When the profile defines no provider DNS fields, there is nothing to bind
+    /// to a digest: enable the override and clear any stale confirmation.
+    @discardableResult
+    public mutating func confirmDNSOverride(profileUID: String, profileConfig: YAMLValue) -> String? {
+        guard let source = Self.dnsOverrideSource(profileUID: profileUID, profileConfig: profileConfig) else {
+            profileDnsSettings[profileUID] = true
+            profileDnsConfirmations.removeValue(forKey: profileUID)
+            return nil
+        }
+        profileDnsSettings[profileUID] = true
+        profileDnsConfirmations[profileUID] = source
+        return source
+    }
+
+    /// Reconciles saved DNS override state with the profile. If the provider DNS
+    /// fields changed since confirmation, the override is disabled and its stale
+    /// confirmation cleared (matching old Clash Verge startup protection).
+    /// If the profile no longer has provider DNS fields, keep the override enabled
+    /// and clear any stale confirmation instead of disabling it.
+    @discardableResult
+    public mutating func reconcileDNSOverride(profileUID: String, profileConfig: YAMLValue) -> Bool {
+        guard dnsOverrideEnabled(for: profileUID) else {
+            if profileDnsSettings[profileUID] != nil {
+                profileDnsConfirmations.removeValue(forKey: profileUID)
+            }
+            return false
+        }
+        let source = Self.dnsOverrideSource(profileUID: profileUID, profileConfig: profileConfig)
+        guard let source else {
+            profileDnsSettings[profileUID] = true
+            profileDnsConfirmations.removeValue(forKey: profileUID)
+            return true
+        }
+        if source == profileDnsConfirmations[profileUID] {
+            return true
+        }
+        profileDnsSettings[profileUID] = false
+        profileDnsConfirmations.removeValue(forKey: profileUID)
+        return false
+    }
+}
+
+/// Compact canonical JSON used by the DNS override digest. Keys are sorted by
+/// UTF-8 bytes recursively to match serde_json's sorted object output.
+private enum CanonicalJSONWriter {
+    static func string(_ value: YAMLValue) -> String? {
+        switch value {
+        case .null:
+            return "null"
+        case .bool(let flag):
+            return flag ? "true" : "false"
+        case .int(let number):
+            return String(number)
+        case .double(let number):
+            guard number.isFinite else { return nil }
+            return String(number)
+        case .string(let text):
+            return quoted(text)
+        case .array(let items):
+            var parts: [String] = []
+            parts.reserveCapacity(items.count)
+            for item in items {
+                guard let encoded = string(item) else { return nil }
+                parts.append(encoded)
+            }
+            return "[" + parts.joined(separator: ",") + "]"
+        case .object(let map):
+            let keys = map.keys.sorted { lhs, rhs in
+                Array(lhs.utf8).lexicographicallyPrecedes(Array(rhs.utf8))
+            }
+            var parts: [String] = []
+            parts.reserveCapacity(keys.count)
+            for key in keys {
+                guard let item = map[key], let encoded = string(item) else { return nil }
+                parts.append(quoted(key) + ":" + encoded)
+            }
+            return "{" + parts.joined(separator: ",") + "}"
+        }
+    }
+
+    private static func quoted(_ text: String) -> String {
+        var out = "\""
+        for scalar in text.unicodeScalars {
+            switch scalar.value {
+            case 0x22: out += "\\\""
+            case 0x5C: out += "\\\\"
+            case 0x08: out += "\\b"
+            case 0x0C: out += "\\f"
+            case 0x0A: out += "\\n"
+            case 0x0D: out += "\\r"
+            case 0x09: out += "\\t"
+            case 0x00...0x1F:
+                out += String(format: "\\u%04x", scalar.value)
+            default:
+                out.unicodeScalars.append(scalar)
+            }
+        }
+        out += "\""
+        return out
     }
 }
 
@@ -526,17 +759,27 @@ public struct ClashConfig: Equatable, Sendable {
         normalise()
     }
 
-    public static func template() -> ClashConfig {
-        let tun: [String: YAMLValue] = [
-            "enable": .bool(false),
-            "stack": .string("system"),
-            "auto-route": .bool(true),
-            "strict-route": .bool(false),
-            "auto-detect-interface": .bool(true),
-            "dns-hijack": .array([.string("any:53")]),
+    public static func defaultControllerUnixSocketPath() -> String {
+        URL(fileURLWithPath: FileManager.default.temporaryDirectory.path, isDirectory: true)
+            .appendingPathComponent("verge-mihomo.sock")
+            .path
+    }
+
+    private static func defaultControllerCORS() -> [String: YAMLValue] {
+        [
+            "allow-private-network": .bool(true),
+            "allow-origins": .array([
+                .string("tauri://localhost"),
+                .string("http://tauri.localhost"),
+                .string("https://yacd.metacubex.one"),
+                .string("https://metacubex.github.io"),
+                .string("https://board.zash.run.place"),
+            ]),
         ]
+    }
+
+    public static func template() -> ClashConfig {
         return ClashConfig(mapping: [
-            "redir-port": .int(ClashDefaults.redirPort),
             "mixed-port": .int(ClashDefaults.mixedPort),
             "socks-port": .int(ClashDefaults.socksPort),
             "port": .int(ClashDefaults.httpPort),
@@ -545,9 +788,10 @@ public struct ClashConfig: Equatable, Sendable {
             "ipv6": .bool(true),
             "mode": .string(ClashMode.rule.rawValue),
             "external-controller": .string(ClashDefaults.controllerAddress),
+            "external-controller-unix": .string(Self.defaultControllerUnixSocketPath()),
+            "external-controller-cors": .object(defaultControllerCORS()),
             "secret": .string(Self.randomSecret()),
             "unified-delay": .bool(true),
-            "tun": .object(tun),
         ])
     }
 
@@ -587,10 +831,6 @@ public struct ClashConfig: Equatable, Sendable {
         get { Self.validPort(mapping["port"]?.intValue, fallback: ClashDefaults.httpPort) }
         set { mapping["port"] = .int(Self.validPort(newValue, fallback: ClashDefaults.httpPort)) }
     }
-    public var redirPort: Int {
-        get { Self.validPort(mapping["redir-port"]?.intValue, fallback: ClashDefaults.redirPort) }
-        set { mapping["redir-port"] = .int(Self.validPort(newValue, fallback: ClashDefaults.redirPort)) }
-    }
     public var mode: ClashMode {
         get { ClashMode(rawValue: (mapping["mode"]?.stringValue ?? "rule").lowercased()) ?? .rule }
         set { self[string: "mode"] = newValue.rawValue }
@@ -618,10 +858,9 @@ public struct ClashConfig: Equatable, Sendable {
     public var externalController: String {
         get {
             let raw = mapping["external-controller"]?.stringValue ?? ""
-            if raw.isEmpty { return ClashDefaults.controllerAddress }
-            return raw.hasPrefix(":") ? "127.0.0.1\(raw)" : raw
+            return Self.normalizedControllerValue(raw)
         }
-        set { self[string: "external-controller"] = newValue }
+        set { self[string: "external-controller"] = Self.normalizedControllerValue(newValue) }
     }
     /// Parses `host:port`, `:port`, `[ipv6]:port` or an unbracketed `ipv6:port`.
     /// Returns nil for malformed addresses, invalid ports, or host characters that
@@ -648,7 +887,25 @@ public struct ClashConfig: Equatable, Sendable {
         }
         guard !portText.isEmpty, portText.allSatisfy(\.isNumber), let port = Int(portText), (1...65535).contains(port) else { return nil }
         guard !host.contains(where: { $0.isWhitespace }) else { return nil }
+        guard Self.isValidControllerHost(host) else { return nil }
         return (host, port)
+    }
+
+    private static func isValidControllerHost(_ host: String) -> Bool {
+        guard !host.isEmpty else { return false }
+        var v4 = in_addr()
+        if inet_pton(AF_INET, host, &v4) == 1 { return true }
+        var v6 = in6_addr()
+        if inet_pton(AF_INET6, host, &v6) == 1 { return true }
+        return false
+    }
+
+    static func normalizedControllerValue(_ raw: String) -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return ClashDefaults.controllerAddress }
+        let candidate = trimmed.hasPrefix(":") ? "\(ClashDefaults.controllerHost)\(trimmed)" : trimmed
+        guard let parsed = parseControllerAddress(candidate) else { return ClashDefaults.controllerAddress }
+        return normalizedControllerAddress(host: parsed.host, port: parsed.port)
     }
 
     public static func normalizedControllerAddress(host: String, port: Int) -> String {
@@ -665,110 +922,43 @@ public struct ClashConfig: Equatable, Sendable {
         return Self.parseControllerAddress(value)?.port ?? ClashDefaults.controllerPort
     }
 
-    public var tun: [String: YAMLValue] {
-        get { mapping["tun"]?.objectValue ?? [:] }
-        set { mapping["tun"] = .object(newValue) }
-    }
-
-    public var tunEnabled: Bool {
-        get { tun["enable"]?.boolValue ?? false }
-        set {
-            var values = tun
-            values["enable"] = .bool(newValue)
-            tun = values
-        }
-    }
-
-    public var tunStack: String {
-        get { tun["stack"]?.stringValue ?? "system" }
-        set {
-            var values = tun
-            values["stack"] = .string(newValue)
-            tun = values
-        }
-    }
-
-    public var tunAutoRoute: Bool {
-        get { tun["auto-route"]?.boolValue ?? true }
-        set {
-            var values = tun
-            values["auto-route"] = .bool(newValue)
-            tun = values
-        }
-    }
-
-    public var tunStrictRoute: Bool {
-        get { tun["strict-route"]?.boolValue ?? false }
-        set {
-            var values = tun
-            values["strict-route"] = .bool(newValue)
-            tun = values
-        }
-    }
-
-    public var tunAutoDetectInterface: Bool {
-        get { tun["auto-detect-interface"]?.boolValue ?? true }
-        set {
-            var values = tun
-            values["auto-detect-interface"] = .bool(newValue)
-            tun = values
-        }
-    }
-
-    public var tunMTU: Int {
-        get { tun["mtu"]?.intValue ?? 1500 }
-        set {
-            var values = tun
-            values["mtu"] = .int(newValue)
-            tun = values
-        }
-    }
-
-    public var tunDevice: String {
-        get { tun["device"]?.stringValue ?? "" }
-        set {
-            var values = tun
-            values["device"] = .string(newValue)
-            tun = values
-        }
-    }
-
-    public var tunDNSHijack: String {
-        get {
-            let items = tun["dns-hijack"]?.arrayValue?.compactMap(\.stringValue) ?? []
-            return items.joined(separator: ",")
-        }
-        set {
-            let items = newValue.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
-            var values = tun
-            values["dns-hijack"] = .array(items.map { .string($0) })
-            tun = values
-        }
-    }
-
     public func yaml() -> YAMLValue { .object(mapping) }
 
     public mutating func normalise() {
-        if mapping["mixed-port"]?.intValue == nil || mapping["mixed-port"]?.intValue == 0 {
-            mapping["mixed-port"] = .int(ClashDefaults.mixedPort)
+        mapping["mixed-port"] = .int(Self.normalizedPortValue(mapping["mixed-port"], fallback: ClashDefaults.mixedPort))
+        mapping["socks-port"] = .int(Self.normalizedPortValue(mapping["socks-port"], fallback: ClashDefaults.socksPort))
+        mapping["port"] = .int(Self.normalizedPortValue(mapping["port"], fallback: ClashDefaults.httpPort))
+        let rawController = mapping["external-controller"]?.stringValue ?? ""
+        mapping["external-controller"] = .string(Self.normalizedControllerValue(rawController))
+        if mapping["external-controller-unix"]?.stringValue?.isEmpty ?? true {
+            mapping["external-controller-unix"] = .string(Self.defaultControllerUnixSocketPath())
+        }
+        if mapping["external-controller-cors"] == nil || mapping["external-controller-cors"]?.isNull == true {
+            mapping["external-controller-cors"] = .object(Self.defaultControllerCORS())
         }
         let existingSecret = mapping["secret"]?.stringValue ?? mapping["secret"]?.intValue.map(String.init)
         if existingSecret?.isEmpty ?? true {
             mapping["secret"] = .string(Self.randomSecret())
         }
-        var values = tun
-        let defaults = Self.template().tun
-        for (key, value) in defaults where values[key] == nil {
-            values[key] = value
-        }
-        values["enable"] = .bool(values["enable"]?.boolValue ?? false)
-        tun = values
         if mapping["mode"] == nil { mapping["mode"] = .string(ClashMode.rule.rawValue) }
         if mapping["allow-lan"] == nil { mapping["allow-lan"] = .bool(false) }
         if mapping["ipv6"] == nil { mapping["ipv6"] = .bool(true) }
         if mapping["unified-delay"] == nil { mapping["unified-delay"] = .bool(true) }
         if mapping["log-level"] == nil { mapping["log-level"] = .string("info") }
-        if mapping["external-controller"] == nil { mapping["external-controller"] = .string(ClashDefaults.controllerAddress) }
+    }
+
+    static func normalizedPortValue(_ value: YAMLValue?, fallback: Int) -> Int {
+        guard let value else { return fallback }
+        switch value {
+        case .int(let port):
+            return (1...65535).contains(port) ? port : fallback
+        case .string(let text):
+            guard !text.isEmpty, text.allSatisfy({ $0.isASCII && $0.isNumber }),
+                  let port = Int(text), (1...65535).contains(port) else { return fallback }
+            return port
+        default:
+            return fallback
+        }
     }
 
     private static func validPort(_ value: Int?, fallback: Int) -> Int {

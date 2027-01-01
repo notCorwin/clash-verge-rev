@@ -29,6 +29,17 @@
     "more": "更多操作",
     "discard": "放弃更改"
   },
+  "deepLink": {
+    "confirmTitle": "从外部链接导入订阅？",
+    "confirmHint": "导入将下载订阅并添加到“配置”，不会自动应用。",
+    "invalidTitle": "无效链接",
+    "invalidMessage": "此外部链接不包含有效的 HTTP(S) 订阅地址。",
+    "source": "外部链接",
+    "action": "操作",
+    "targetHost": "目标主机",
+    "targetURL": "订阅地址",
+    "name": "名称"
+  },
   "core": {
     "missing": {
       "title": "未找到 Mihomo 内核",
@@ -234,7 +245,8 @@
     "noUrlForQR": "本地配置没有订阅链接。",
     "saved": "配置已保存",
     "saveFailed": "保存配置失败",
-    "updateFailed": "{{count}} 个配置更新失败"
+    "updateFailed": "{{count}} 个配置更新失败",
+    "providerUpdateFailedCount": "{{count}} 个代理集合更新失败"
   },
   "connections": {
     "search": "搜索主机、规则、链路或进程",
@@ -332,9 +344,7 @@
     "system": {
       "proxySettings": "系统代理设置",
       "tunSettings": "TUN 设置",
-      "proxyMode": "代理模式",
-      "bypass": "绕过列表",
-      "usePac": "PAC 模式"
+      "bypass": "绕过列表"
     },
     "clash": {
       "dnsEditor": "DNS 覆写",
@@ -344,7 +354,6 @@
       "core": "Clash 内核",
       "networkInterfaces": "网络接口",
       "tunnels": "隧道管理",
-      "tunnelsTitle": "隧道（YAML）",
       "tunnelsHint": "编辑合并到运行时配置中的 tunnels 列表。",
       "updateGeo": "更新 GeoData"
     },
@@ -387,7 +396,7 @@
       "diagnosticsCopied": "诊断报告已复制到剪贴板",
       "copied": "已复制到剪贴板",
       "lightweightTitle": "轻量模式",
-      "lightweightDescription": "关闭窗口后 Clash Verge 将继续在菜单栏运行，内核保持工作。",
+      "lightweightDescription": "启用后，关闭主窗口会在延迟后隐藏程序坞图标，并让 Clash Verge 继续在菜单栏运行；无论是否启用，内核都会保持运行。默认关闭。",
       "backupRestored": "备份已恢复，正在重新加载配置…",
       "backupCreated": "备份已创建",
       "webdavUploaded": "备份已上传到 WebDAV",
@@ -415,13 +424,9 @@
       "layoutColumns": "代理网格列数（0 = 自动）",
       "hotkeyEnable": "启用全局快捷键",
       "hotkeyHint": "全局快捷键可从菜单栏或应用菜单使用，快捷键显示在应用菜单中。",
-      "tunSettings": "TUN 设置",
       "proxyHost": "代理监听地址",
       "useDefaultBypass": "始终使用默认绕过列表",
       "bypass": "绕过域名",
-      "usePac": "PAC 模式",
-      "guard": "代理守卫",
-      "guardDuration": "守卫间隔（秒）",
       "webUIList": "Web UI 地址",
       "webUIHint": "每行一个地址。%host、%port、%secret 会替换为控制器信息。",
       "controllerEnable": "启用外部控制器",
@@ -433,7 +438,6 @@
       "portMixed": "混合端口",
       "portSocks": "SOCKS 端口",
       "portHTTP": "HTTP 端口",
-      "portRedir": "Redir 端口",
       "enabled": "已启用",
       "tunnelEmpty": "未配置隧道",
       "colorInvalid": "请输入类似 #2F7BF6 的颜色",
@@ -455,9 +459,22 @@
       "networkExtensionStateActive": "已启用",
       "networkExtensionStateNeedsApproval": "等待系统批准",
       "networkExtensionStateFailed": "不可用",
-      "networkExtensionHint": "虚拟网卡模式使用 macOS 网络扩展（透明代理）接管流量，不再需要 root 权限或让 mihomo 创建 TUN 设备。内置系统扩展会把 TCP、UDP 和 DNS 连接转发到本地 mihomo 内核；ICMP 不会被接管。首次启用时，请在“系统设置 → 通用 → 登录项与扩展 → 网络扩展”中允许 Clash Verge。绕过规则与系统代理绕过列表保持一致。",
+      "networkExtensionHint": "TUN 模式使用 macOS 网络扩展（透明代理）接管流量，不再需要 root 权限或让 mihomo 创建 TUN 设备。内置系统扩展会把 TCP、UDP 和 DNS 连接转发到本地 mihomo 内核；ICMP 不会被接管。首次启用时，请在“系统设置 → 通用 → 登录项与扩展 → 网络扩展”中允许 Clash Verge。绕过规则与系统代理绕过列表保持一致。",
       "openNetworkExtensionSettings": "打开网络扩展设置",
-      "networkExtensionDNSActive": "Mihomo DNS 监听 127.0.0.1:%d（启用 DNS 时）"
+      "networkExtensionDNSActive": "Mihomo DNS 监听已在 127.0.0.1:{{port}} 生效",
+      "networkExtensionDNSInactive": "Mihomo DNS 监听未生效；启用 TUN 并开启 DNS 时会在 127.0.0.1:{{port}} 启动。",
+      "networkExtensionErrorInvalidConfiguration": "网络扩展配置无效。",
+      "networkExtensionErrorNeedsApproval": "需要在“系统设置 → 通用 → 登录项与扩展 → 网络扩展”中批准 Clash Verge，然后重新启用 TUN 模式。",
+      "networkExtensionErrorMissingEntitlement": "此构建未获授权使用网络扩展。请使用网络扩展权限和匹配的描述文件对应用及网络扩展进行签名。",
+      "networkExtensionErrorUnsupportedBundleLocation": "请先将 Clash Verge 移到“应用程序”文件夹，再启用 TUN 模式，以便 macOS 安装网络扩展。",
+      "networkExtensionErrorExtensionNotFound": "缺少内置网络扩展。请重新构建包含网络扩展目标的应用。",
+      "networkExtensionErrorInvalidSignature": "网络扩展签名无效，或描述文件不匹配。",
+      "networkExtensionErrorForbiddenByPolicy": "macOS 策略不允许启用此网络扩展。",
+      "networkExtensionErrorActivationRequiresReboot": "网络扩展将在下次重启后可用。",
+      "networkExtensionErrorActivationTimedOut": "网络扩展启用请求超时。",
+      "networkExtensionErrorActivationFailed": "无法启用网络扩展：{{message}}",
+      "networkExtensionErrorConnectionTimedOut": "网络扩展未及时启用。",
+      "networkExtensionErrorDisconnectTimedOut": "网络扩展未及时停止。"
     }
   }
 }

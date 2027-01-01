@@ -346,6 +346,23 @@ final class SubscriptionTests: XCTestCase {
         assertError(.unsupportedContent, data: Data(Data("ftp://example.com/x\n".utf8).base64EncodedString().utf8))
     }
 
+    func testDecodeRejectsMalformedClashYAMLAndInvalidStructures() {
+        func assertUnsupported(_ text: String, file: StaticString = #filePath, line: UInt = #line) {
+            XCTAssertThrowsError(
+                try SubscriptionDecoder.decode(data: Data(text.utf8), headers: [:], url: fallbackURL),
+                file: file,
+                line: line
+            ) { error in
+                XCTAssertEqual(error as? SubscriptionError, .unsupportedContent, file: file, line: line)
+            }
+        }
+        assertUnsupported("proxies: [unterminated\n")
+        assertUnsupported("proxies: not-a-list\n")
+        assertUnsupported("proxy-providers: []\n")
+        assertUnsupported("rules: {a: 1}\n")
+        assertUnsupported(Data("proxies: [unterminated\n".utf8).base64EncodedString())
+    }
+
     func testNormalizeURL() {
         XCTAssertEqual(
             SubscriptionDecoder.normalize(urlString: "https://example.com/a%26b&x=%2B+y&x=a%20b#part")?.absoluteString,
@@ -449,6 +466,339 @@ final class SubscriptionTests: XCTestCase {
                 return
             }
             XCTAssertFalse(message.isEmpty)
+        }
+    }
+
+    func testFetcherRejectsOversizedResponses() async {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [MockURLProtocol.self]
+        let session = URLSession(configuration: configuration)
+        defer {
+            MockURLProtocol.handler = nil
+            session.invalidateAndCancel()
+        }
+
+        MockURLProtocol.handler = { request in
+            let response = HTTPURLResponse(
+                url: request.url!,
+                statusCode: 200,
+                httpVersion: "HTTP/1.1",
+                headerFields: ["Content-Length": "\(SubscriptionFetcher.maxResponseBytes + 1)"]
+            )!
+            return (response, Data("proxies: []\n".utf8))
+        }
+        let fetcher = SubscriptionFetcher(session: session)
+        do {
+            _ = try await fetcher.fetch(urlString: "https://example.com/big")
+            XCTFail("Expected oversized Content-Length to be rejected")
+        } catch let error as SubscriptionError {
+            guard case .network(let message) = error else {
+                XCTFail("Expected network error, got \(error)")
+                return
+            }
+            let lower = message.lowercased()
+            XCTAssertTrue(lower.contains("size") || lower.contains("large"), message)
+        } catch {
+            XCTFail("Unexpected error: \(error)")
+        }
+
+        let smallLimitFetcher = SubscriptionFetcher(session: session, responseLimit: 64)
+        MockURLProtocol.handler = { request in
+            let body = "proxies:\n" + String(repeating: "  - name: node\n", count: 32)
+            let response = HTTPURLResponse(
+                url: request.url!,
+                statusCode: 200,
+                httpVersion: "HTTP/1.1",
+                headerFields: ["Transfer-Encoding": "chunked"]
+            )!
+            return (response, Data(body.utf8))
+        }
+        do {
+            _ = try await smallLimitFetcher.fetch(urlString: "https://example.com/chunked")
+            XCTFail("Expected oversized streaming response to be rejected")
+        } catch let error as SubscriptionError {
+            guard case .network(let message) = error else {
+                XCTFail("Expected network error, got \(error)")
+                return
+            }
+            let lower = message.lowercased()
+            XCTAssertTrue(lower.contains("size") || lower.contains("large"), message)
+        } catch {
+            XCTFail("Unexpected error: \(error)")
+        }
+    }
+
+    func testFetcherFollowsSafeRedirectsAndRejectsDowngradeAndLoops() async throws {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [MockURLProtocol.self]
+        let session = URLSession(configuration: configuration)
+        defer {
+            MockURLProtocol.handler = nil
+            session.invalidateAndCancel()
+        }
+        let fetcher = SubscriptionFetcher(session: session)
+
+        MockURLProtocol.handler = { request in
+            if request.url?.absoluteString == "https://example.com/start" {
+                let response = HTTPURLResponse(
+                    url: request.url!,
+                    statusCode: 302,
+                    httpVersion: "HTTP/1.1",
+                    headerFields: ["Location": "https://cdn.example.net/final"]
+                )!
+                return (response, Data())
+            }
+            let response = HTTPURLResponse(
+                url: request.url!,
+                statusCode: 200,
+                httpVersion: "HTTP/1.1",
+                headerFields: ["Content-Type": "text/yaml"]
+            )!
+            return (response, Data("proxies: []\n".utf8))
+        }
+        let result = try await fetcher.fetch(urlString: "https://example.com/start")
+        XCTAssertEqual(result.body, "proxies: []\n")
+
+        MockURLProtocol.handler = { request in
+            let response = HTTPURLResponse(
+                url: request.url!,
+                statusCode: 302,
+                httpVersion: "HTTP/1.1",
+                headerFields: ["Location": "http://cdn.example.net/insecure"]
+            )!
+            return (response, Data())
+        }
+        do {
+            _ = try await fetcher.fetch(urlString: "https://example.com/downgrade")
+            XCTFail("Expected HTTPS to HTTP downgrade to be rejected")
+        } catch let error as SubscriptionError {
+            guard case .network(let message) = error else {
+                XCTFail("Expected network error, got \(error)")
+                return
+            }
+            XCTAssertTrue(message.lowercased().contains("redirect"), message)
+        } catch {
+            XCTFail("Unexpected error: \(error)")
+        }
+
+        MockURLProtocol.handler = { request in
+            if request.url?.absoluteString == "http://example.com/start" {
+                let response = HTTPURLResponse(
+                    url: request.url!,
+                    statusCode: 302,
+                    httpVersion: "HTTP/1.1",
+                    headerFields: ["Location": "http://example.org/final"]
+                )!
+                return (response, Data())
+            }
+            let response = HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: nil)!
+            return (response, Data("proxies: []\n".utf8))
+        }
+        let httpResult = try await fetcher.fetch(urlString: "http://example.com/start")
+        XCTAssertEqual(httpResult.body, "proxies: []\n")
+
+        MockURLProtocol.handler = { request in
+            let response = HTTPURLResponse(
+                url: request.url!,
+                statusCode: 302,
+                httpVersion: "HTTP/1.1",
+                headerFields: ["Location": request.url!.absoluteString]
+            )!
+            return (response, Data())
+        }
+        do {
+            _ = try await fetcher.fetch(urlString: "https://example.com/loop")
+            XCTFail("Expected redirect loop to be rejected")
+        } catch let error as SubscriptionError {
+            guard case .network(let message) = error else {
+                XCTFail("Expected network error, got \(error)")
+                return
+            }
+            XCTAssertTrue(message.lowercased().contains("redirect"), message)
+        } catch {
+            XCTFail("Unexpected error: \(error)")
+        }
+    }
+
+    // MARK: Hysteria / AnyTLS / port hopping
+
+    func testDecodesHysteriaHysteria2AnyTLSAndCommaPorts() throws {
+        let text = """
+        hysteria://hy1.example.com:443?auth=secret&peer=peer.example.com&upmbps=10&downmbps=50&obfs=xplus&obfsParam=obfs.example.com&insecure=1&protocol=udp#Hysteria%20Node
+        hy://hy2.example.com:8443?mport=20000-30000&alpn=h3,h2&sni=s.example.com#HY%20Alias
+        anytls://user:pass@atls.example.com:443?sni=atls.sni&insecure=1&alpn=h2,http/1.1&client-fingerprint=chrome&udp=1#AnyTLS%20Node
+        anytls://secret@atls2.example.com#AnyTLS%20DefaultPort
+        hysteria2://pw@hy3.example.com:443,8443?sni=hy3.sni&mport=20000-30000#HY2%20Ports
+        hysteria2://pw@hy4.example.com:8443,9443#HY2%20Comma
+        hysteria2://pw@hy5.example.com:443?mport=20000-30000#HY2%20Mport
+        hysteria2://pw@[2001:db8::1]:8443#HY2%20V6
+        """
+        let result = try SubscriptionDecoder.decode(data: Data(text.utf8), headers: [:], url: fallbackURL)
+        let proxies = try XCTUnwrap(try YAMLValue.parse(result.body).objectValue?["proxies"]?.arrayValue)
+        XCTAssertEqual(proxies.count, 8)
+
+        let hysteria = try XCTUnwrap(proxies[0].objectValue)
+        XCTAssertEqual(hysteria["type"]?.stringValue, "hysteria")
+        XCTAssertEqual(hysteria["name"]?.stringValue, "Hysteria Node")
+        XCTAssertEqual(hysteria["server"]?.stringValue, "hy1.example.com")
+        XCTAssertEqual(hysteria["port"]?.intValue, 443)
+        XCTAssertEqual(hysteria["auth-str"]?.stringValue, "secret")
+        XCTAssertEqual(hysteria["sni"]?.stringValue, "peer.example.com")
+        XCTAssertEqual(hysteria["up"]?.stringValue, "10")
+        XCTAssertEqual(hysteria["down"]?.stringValue, "50")
+        XCTAssertEqual(hysteria["obfs"]?.stringValue, "obfs.example.com")
+        XCTAssertEqual(hysteria["skip-cert-verify"]?.boolValue, true)
+        XCTAssertEqual(hysteria["protocol"]?.stringValue, "udp")
+
+        let hy = try XCTUnwrap(proxies[1].objectValue)
+        XCTAssertEqual(hy["type"]?.stringValue, "hysteria")
+        XCTAssertEqual(hy["name"]?.stringValue, "HY Alias")
+        XCTAssertEqual(hy["port"]?.intValue, 8443)
+        XCTAssertEqual(hy["ports"]?.stringValue, "20000-30000")
+        XCTAssertEqual(hy["sni"]?.stringValue, "s.example.com")
+        XCTAssertEqual(hy["alpn"]?.arrayValue?.compactMap(\.stringValue), ["h3", "h2"])
+        XCTAssertEqual(hy["protocol"]?.stringValue, "udp")
+
+        let anytls = try XCTUnwrap(proxies[2].objectValue)
+        XCTAssertEqual(anytls["type"]?.stringValue, "anytls")
+        XCTAssertEqual(anytls["name"]?.stringValue, "AnyTLS Node")
+        XCTAssertEqual(anytls["server"]?.stringValue, "atls.example.com")
+        XCTAssertEqual(anytls["port"]?.intValue, 443)
+        XCTAssertEqual(anytls["password"]?.stringValue, "pass")
+        XCTAssertEqual(anytls["sni"]?.stringValue, "atls.sni")
+        XCTAssertEqual(anytls["skip-cert-verify"]?.boolValue, true)
+        XCTAssertEqual(anytls["client-fingerprint"]?.stringValue, "chrome")
+        XCTAssertEqual(anytls["udp"]?.boolValue, true)
+        XCTAssertEqual(anytls["alpn"]?.arrayValue?.compactMap(\.stringValue), ["h2", "http/1.1"])
+
+        let anytlsDefault = try XCTUnwrap(proxies[3].objectValue)
+        XCTAssertEqual(anytlsDefault["type"]?.stringValue, "anytls")
+        XCTAssertEqual(anytlsDefault["port"]?.intValue, 443)
+        XCTAssertEqual(anytlsDefault["password"]?.stringValue, "secret")
+        XCTAssertEqual(anytlsDefault["udp"]?.boolValue, true)
+
+        let hy2Mport = try XCTUnwrap(proxies[4].objectValue)
+        XCTAssertEqual(hy2Mport["type"]?.stringValue, "hysteria2")
+        XCTAssertEqual(hy2Mport["port"]?.intValue, 443)
+        XCTAssertEqual(hy2Mport["ports"]?.stringValue, "20000-30000")
+        XCTAssertEqual(hy2Mport["sni"]?.stringValue, "hy3.sni")
+
+        let hy2Comma = try XCTUnwrap(proxies[5].objectValue)
+        XCTAssertEqual(hy2Comma["type"]?.stringValue, "hysteria2")
+        XCTAssertEqual(hy2Comma["port"]?.intValue, 8443)
+        XCTAssertEqual(hy2Comma["ports"]?.stringValue, "8443,9443")
+
+        let hy2Mport2 = try XCTUnwrap(proxies[6].objectValue)
+        XCTAssertEqual(hy2Mport2["port"]?.intValue, 443)
+        XCTAssertEqual(hy2Mport2["ports"]?.stringValue, "20000-30000")
+
+        let hy2V6 = try XCTUnwrap(proxies[7].objectValue)
+        XCTAssertEqual(hy2V6["server"]?.stringValue, "2001:db8::1")
+        XCTAssertEqual(hy2V6["port"]?.intValue, 8443)
+    }
+
+    func testMalformedShareLinksAreSkippedWithoutCrashing() throws {
+        let text = """
+        ss://
+        ssr://%%%
+        vmess://not-base64
+        vless://@:443
+        trojan://@
+        hysteria://
+        hysteria2://@host.example.com:99999
+        hysteria2://pw@host.example.com:0,8443
+        anytls://
+        anytls://@:443
+        tuic://
+        http://
+        https://
+        wireguard://
+        hysteria2://pw@good.example.com:443#Good%20Node
+        """
+        let result = try SubscriptionDecoder.decode(data: Data(text.utf8), headers: [:], url: fallbackURL)
+        let proxies = try XCTUnwrap(try YAMLValue.parse(result.body).objectValue?["proxies"]?.arrayValue)
+        XCTAssertEqual(proxies.count, 1)
+        XCTAssertEqual(proxies[0].objectValue?["name"]?.stringValue, "Good Node")
+        XCTAssertEqual(proxies[0].objectValue?["type"]?.stringValue, "hysteria2")
+
+        let onlyMalformed = "hysteria://\nanytls://\nhysteria2://pw@host:0\n"
+        XCTAssertThrowsError(try SubscriptionDecoder.decode(data: Data(onlyMalformed.utf8), headers: [:], url: fallbackURL)) { error in
+            XCTAssertEqual(error as? SubscriptionError, .unsupportedContent)
+        }
+    }
+
+    // MARK: Proxy selection and session configuration
+
+    func testProxyModeSelectionAndSessionConfiguration() {
+        XCTAssertEqual(SubscriptionFetcher.resolveProxyMode(option: nil, localProxy: nil), .direct)
+        var directOption = ProfileOption()
+        directOption.withProxy = false
+        directOption.selfProxy = false
+        XCTAssertEqual(SubscriptionFetcher.resolveProxyMode(option: directOption, localProxy: nil), .direct)
+
+        var systemOption = ProfileOption()
+        systemOption.withProxy = true
+        XCTAssertEqual(SubscriptionFetcher.resolveProxyMode(option: systemOption, localProxy: nil), .system)
+
+        var selfOption = ProfileOption()
+        selfOption.selfProxy = true
+        XCTAssertEqual(
+            SubscriptionFetcher.resolveProxyMode(option: selfOption, localProxy: nil, mixedPort: 7890),
+            .local(host: "127.0.0.1", port: 7890)
+        )
+        XCTAssertEqual(
+            SubscriptionFetcher.resolveProxyMode(option: selfOption, localProxy: ("10.0.0.2", 8080), mixedPort: 7890),
+            .local(host: "10.0.0.2", port: 8080)
+        )
+
+        let directConfig = SubscriptionFetcher.makeConfiguration(proxyMode: .direct, timeoutInterval: 5)
+        XCTAssertNotNil(directConfig.connectionProxyDictionary)
+        XCTAssertEqual(directConfig.connectionProxyDictionary?.isEmpty, true)
+
+        let systemConfig = SubscriptionFetcher.makeConfiguration(proxyMode: .system, timeoutInterval: 5)
+        XCTAssertTrue(systemConfig.connectionProxyDictionary?.isEmpty ?? true)
+
+        let localConfig = SubscriptionFetcher.makeConfiguration(proxyMode: .local(host: "127.0.0.1", port: 7890), timeoutInterval: 5)
+        let dictionary = localConfig.connectionProxyDictionary
+        XCTAssertEqual(dictionary?["HTTPEnable"] as? Int, 1)
+        XCTAssertEqual(dictionary?["HTTPSEnable"] as? Int, 1)
+        XCTAssertEqual(dictionary?["HTTPProxy"] as? String, "127.0.0.1")
+        XCTAssertEqual(dictionary?["HTTPSProxy"] as? String, "127.0.0.1")
+        XCTAssertEqual((dictionary?["HTTPPort"] as? NSNumber)?.intValue, 7890)
+        XCTAssertEqual((dictionary?["HTTPSPort"] as? NSNumber)?.intValue, 7890)
+    }
+
+    func testFetchProfileConvenienceAndSafeNetworkError() async throws {
+        var captured: URLRequest?
+        MockURLProtocol.handler = { request in
+            captured = request
+            let response = HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!
+            return (response, Data("proxies: []".utf8))
+        }
+        defer { MockURLProtocol.handler = nil }
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [MockURLProtocol.self]
+        let session = URLSession(configuration: configuration)
+        let fetcher = SubscriptionFetcher(session: session)
+
+        var profile = ProfileItem(uid: "p", type: .remote, name: "Profile")
+        profile.url = "https://example.com/sub"
+        profile.option = ProfileOption()
+        let result = try await fetcher.fetch(profile: profile)
+        XCTAssertEqual(result.body, "proxies: []")
+        XCTAssertEqual(captured?.url?.absoluteString, "https://example.com/sub")
+
+        MockURLProtocol.handler = { _ in throw URLError(.timedOut) }
+        do {
+            _ = try await fetcher.fetch(urlString: "https://example.com/sub?token=supersecret")
+            XCTFail("Expected network error")
+        } catch let error as SubscriptionError {
+            guard case .network(let message) = error else {
+                XCTFail("Expected network error, got \(error)")
+                return
+            }
+            XCTAssertFalse(message.contains("supersecret"))
+            XCTAssertFalse(message.contains("example.com"))
         }
     }
 }

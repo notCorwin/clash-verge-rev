@@ -100,6 +100,53 @@ final class BackupServiceTests: XCTestCase {
         try "should not be backed up\n".write(to: paths.latestLogFile, atomically: true, encoding: .utf8)
     }
 
+    private func writeText(_ text: String, to url: URL) throws {
+        try fileManager.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try text.write(to: url, atomically: true, encoding: .utf8)
+    }
+
+    private func seedArchiveFiles(to directory: URL, profileFiles: [String: String]? = nil) throws {
+        try writeText("mode: rule\n", to: directory.appendingPathComponent("verge.yaml"))
+        try writeText("mixed-port: 7897\n", to: directory.appendingPathComponent("config.yaml"))
+        try writeText("current: p1\n", to: directory.appendingPathComponent("profiles.yaml"))
+        try writeText("dns:\n  enable: true\n", to: directory.appendingPathComponent("dns_config.yaml"))
+        let profiles = profileFiles ?? ["test.yaml": "proxies: []\n"]
+        for (name, contents) in profiles {
+            try writeText(contents, to: directory.appendingPathComponent("profiles").appendingPathComponent(name))
+        }
+    }
+
+    private func makeZip(named name: String, configure: (URL) throws -> Void) throws -> URL {
+        let source = root.appendingPathComponent("zip-src-\(UUID().uuidString)", isDirectory: true)
+        try fileManager.createDirectory(at: source, withIntermediateDirectories: true)
+        defer { try? fileManager.removeItem(at: source) }
+        try configure(source)
+        let zipURL = paths.backupsDirectory.appendingPathComponent(name)
+        let result = try ProcessExecution.run(
+            executable: "/usr/bin/zip",
+            arguments: ["-qry", zipURL.path, "."],
+            currentDirectory: source
+        )
+        XCTAssertEqual(result.status, 0, result.stderr)
+        return zipURL
+    }
+
+    private func mutateLiveData() throws {
+        try "changed-verge\n".write(to: paths.configFile, atomically: true, encoding: .utf8)
+        try "changed-clash\n".write(to: paths.clashFile, atomically: true, encoding: .utf8)
+        try "changed-profiles\n".write(to: paths.profilesFile, atomically: true, encoding: .utf8)
+        try "changed-dns\n".write(to: paths.dnsConfigFile, atomically: true, encoding: .utf8)
+        try "changed-profile\n".write(to: paths.profileFile(named: "test.yaml"), atomically: true, encoding: .utf8)
+    }
+
+    private func assertLiveDataUnchanged(file: StaticString = #filePath, line: UInt = #line) throws {
+        XCTAssertEqual(try String(contentsOf: paths.configFile, encoding: .utf8), "changed-verge\n", file: file, line: line)
+        XCTAssertEqual(try String(contentsOf: paths.clashFile, encoding: .utf8), "changed-clash\n", file: file, line: line)
+        XCTAssertEqual(try String(contentsOf: paths.profilesFile, encoding: .utf8), "changed-profiles\n", file: file, line: line)
+        XCTAssertEqual(try String(contentsOf: paths.dnsConfigFile, encoding: .utf8), "changed-dns\n", file: file, line: line)
+        XCTAssertEqual(try String(contentsOf: paths.profileFile(named: "test.yaml"), encoding: .utf8), "changed-profile\n", file: file, line: line)
+    }
+
     // MARK: Local backups
 
     func testCreateListAndInspectLocalBackup() throws {
@@ -453,5 +500,677 @@ final class BackupServiceTests: XCTestCase {
         } catch {
             XCTAssertTrue(error is AppError)
         }
+    }
+
+    // MARK: Backup hardening
+
+    func testCreateLocalBackupStripsStartupScript() throws {
+        try seedData()
+        try writeText(
+            "mode: rule\nstartup_script: \"touch /tmp/backup-evil\"\n",
+            to: paths.configFile
+        )
+        let service = BackupService(paths: paths)
+        let record = try service.createLocalBackup()
+        let backupURL = paths.backupsDirectory.appendingPathComponent(record.filename)
+        let extracted = try ProcessExecution.run(executable: "/usr/bin/unzip", arguments: ["-p", backupURL.path, "verge.yaml"])
+        XCTAssertEqual(extracted.status, 0, extracted.stderr)
+        let parsed = try YAMLValue.parse(extracted.stdout)
+        XCTAssertNil(parsed.objectValue?["startup_script"])
+        XCTAssertEqual(parsed.objectValue?["mode"]?.stringValue, "rule")
+    }
+
+    func testRestoreDoesNotAdoptArchivedStartupScript() throws {
+        try seedData()
+        let service = BackupService(paths: paths)
+        try writeText("mode: rule\nstartup_script: \"echo live-trusted\"\n", to: paths.configFile)
+        let malicious = try makeZip(named: "malicious-startup.zip") { directory in
+            try self.seedArchiveFiles(to: directory)
+            try self.writeText(
+                "mode: rule\nstartup_script: |\n  touch /tmp/pwned\n",
+                to: directory.appendingPathComponent("verge.yaml")
+            )
+        }
+
+        try service.restoreLocalBackup(named: malicious.lastPathComponent)
+        let restoredText = try String(contentsOf: paths.configFile, encoding: .utf8)
+        let restored = try YAMLValue.parse(restoredText)
+        XCTAssertEqual(restored.objectValue?["startup_script"]?.stringValue, "echo live-trusted")
+        XCTAssertFalse(restoredText.contains("pwned"))
+
+        try writeText("mode: rule\n", to: paths.configFile)
+        try service.restoreLocalBackup(named: malicious.lastPathComponent)
+        let cleanedText = try String(contentsOf: paths.configFile, encoding: .utf8)
+        let cleaned = try YAMLValue.parse(cleanedText)
+        XCTAssertNil(cleaned.objectValue?["startup_script"])
+        XCTAssertFalse(cleanedText.contains("pwned"))
+    }
+
+    func testLegacyMetadataEntriesAreIgnoredAndUnsafeEntriesStillRejected() throws {
+        XCTAssertTrue(BackupService.isIgnorableBackupMetadataEntry("profiles/.DS_Store"))
+        XCTAssertTrue(BackupService.isIgnorableBackupMetadataEntry("profiles/._test.yaml"))
+        XCTAssertTrue(BackupService.isIgnorableBackupMetadataEntry("profiles/README.txt"))
+        XCTAssertTrue(BackupService.isIgnorableBackupMetadataEntry(".DS_Store"))
+        XCTAssertFalse(BackupService.isIgnorableBackupMetadataEntry("../evil"))
+        XCTAssertFalse(BackupService.isIgnorableBackupMetadataEntry("profiles/sub/notes.txt"))
+        XCTAssertFalse(BackupService.isIgnorableBackupMetadataEntry("notes.txt"))
+        XCTAssertNoThrow(try BackupService.validateArchiveEntries([
+            "verge.yaml", "profiles/.DS_Store", "profiles/._test.yaml", "profiles/notes.txt",
+        ]))
+        XCTAssertThrowsError(try BackupService.validateArchiveEntries(["verge.yaml", "../evil"]))
+        XCTAssertThrowsError(try BackupService.validateArchiveEntries(["verge.yaml", "profiles/sub/notes.txt"]))
+
+        try seedData()
+        let service = BackupService(paths: paths)
+        try mutateLiveData()
+        let legacy = try makeZip(named: "legacy-metadata.zip") { directory in
+            try self.seedArchiveFiles(to: directory)
+            try self.writeText("junk", to: directory.appendingPathComponent("profiles/.DS_Store"))
+            try self.writeText("junk", to: directory.appendingPathComponent("profiles/._test.yaml"))
+            try self.writeText("readme", to: directory.appendingPathComponent("profiles/README.txt"))
+            try self.writeText("junk", to: directory.appendingPathComponent(".DS_Store"))
+        }
+        try service.restoreLocalBackup(named: legacy.lastPathComponent)
+        XCTAssertEqual(try String(contentsOf: paths.configFile, encoding: .utf8), "mode: rule\n")
+        XCTAssertEqual(try String(contentsOf: paths.profileFile(named: "test.yaml"), encoding: .utf8), "proxies: []\n")
+        let profileFiles = Set(try fileManager.contentsOfDirectory(atPath: paths.profilesDirectory.path))
+        XCTAssertEqual(profileFiles, Set(["test.yaml"]))
+        XCTAssertFalse(fileManager.fileExists(atPath: paths.home.appendingPathComponent(".DS_Store").path))
+    }
+
+    func testWebDAVUploadAndDataRequestsRejectOversizedResponses() async throws {
+        try seedData()
+        let config = WebDAVConfig(url: "https://dav.example.com/dav/backups/", username: "user", password: "pass")
+        let oversizedHeader = ["Content-Length": String(BackupService.maxWebDAVResponseBytes + 1)]
+
+        WebDAVMockURLProtocol.setHandler { request in
+            if request.httpMethod == "PUT" {
+                return .success(.init(status: 200, headers: oversizedHeader, body: Data("ok".utf8)))
+            }
+            return .success(.init(status: 500, headers: [:], body: Data()))
+        }
+        let putService = BackupService(paths: paths, session: WebDAVMockURLProtocol.makeSession())
+        do {
+            _ = try await putService.uploadWebDAV(config: config)
+            XCTFail("Expected oversized PUT response to be rejected")
+        } catch let error as AppError {
+            XCTAssertTrue(error.message.contains("size limit"), error.message)
+        }
+
+        WebDAVMockURLProtocol.setHandler { request in
+            if request.httpMethod == "PUT" {
+                return .success(.init(status: 404, headers: [:], body: Data()))
+            }
+            if request.httpMethod == "MKCOL" {
+                return .success(.init(status: 201, headers: oversizedHeader, body: Data("ok".utf8)))
+            }
+            return .success(.init(status: 500, headers: [:], body: Data()))
+        }
+        let mkcolService = BackupService(paths: paths, session: WebDAVMockURLProtocol.makeSession())
+        do {
+            _ = try await mkcolService.uploadWebDAV(config: config)
+            XCTFail("Expected oversized MKCOL response to be rejected")
+        } catch let error as AppError {
+            XCTAssertTrue(error.message.contains("size limit"), error.message)
+        }
+
+        WebDAVMockURLProtocol.setHandler { request in
+            if request.httpMethod == "DELETE" {
+                let body = Data(repeating: 0x41, count: BackupService.maxWebDAVResponseBytes + 1)
+                return .success(.init(status: 200, headers: [:], body: body))
+            }
+            return .success(.init(status: 405, headers: [:], body: Data()))
+        }
+        let deleteService = BackupService(paths: paths, session: WebDAVMockURLProtocol.makeSession())
+        do {
+            try await deleteService.deleteWebDAV(config: config, named: "a.zip")
+            XCTFail("Expected oversized DELETE response to be rejected")
+        } catch let error as AppError {
+            XCTAssertTrue(error.message.contains("size limit"), error.message)
+        }
+    }
+
+    func testArchiveEntryWhitelistAllowsOnlyBackupFilesAndSafeProfiles() throws {
+        XCTAssertTrue(BackupService.isAllowedBackupEntry("verge.yaml"))
+        XCTAssertTrue(BackupService.isAllowedBackupEntry("config.yaml"))
+        XCTAssertTrue(BackupService.isAllowedBackupEntry("profiles.yaml"))
+        XCTAssertTrue(BackupService.isAllowedBackupEntry("dns_config.yaml"))
+        XCTAssertTrue(BackupService.isAllowedBackupEntry("profiles/"))
+        XCTAssertTrue(BackupService.isAllowedBackupEntry("profiles/test.yaml"))
+        XCTAssertTrue(BackupService.isAllowedBackupEntry("profiles/script.js"))
+
+        XCTAssertFalse(BackupService.isAllowedBackupEntry("notes.txt"))
+        XCTAssertFalse(BackupService.isAllowedBackupEntry("logs/latest.log"))
+        XCTAssertFalse(BackupService.isAllowedBackupEntry("profiles/sub/test.yaml"))
+        XCTAssertFalse(BackupService.isAllowedBackupEntry("profiles/.hidden.yaml"))
+        XCTAssertFalse(BackupService.isAllowedBackupEntry("profiles/notes.txt"))
+        XCTAssertFalse(BackupService.isAllowedBackupEntry("profiles\\test.yaml"))
+        XCTAssertFalse(BackupService.isAllowedBackupEntry("../verge.yaml"))
+
+        XCTAssertNoThrow(try BackupService.validateArchiveEntries(["verge.yaml", "profiles/", "profiles/test.yaml", "profiles/script.js"]))
+        XCTAssertThrowsError(try BackupService.validateArchiveEntries(["notes.txt"]))
+        XCTAssertThrowsError(try BackupService.validateArchiveEntries(["profiles/sub/test.yaml"]))
+        XCTAssertThrowsError(try BackupService.validateArchiveEntries(["verge.yaml", "extra.yaml"]))
+    }
+
+    func testCreateLocalBackupSkipsUnsafeProfilesAndStripsWebDAVCredentials() throws {
+        try seedData()
+        try writeText(
+            "mode: rule\nwebdav_url: https://dav.example.com\nwebdav_username: alice\nwebdav_password: secret\nextra_key: keep\n",
+            to: paths.configFile
+        )
+        try writeText("// script\nfunction main(config) { return config; }\n", to: paths.profileFile(named: "Script.js"))
+        try writeText("proxies: []\n", to: paths.profileFile(named: "sub/nested.yaml"))
+        try writeText("- not allowed\n", to: paths.profileFile(named: ".hidden.yaml"))
+        try writeText("notes\n", to: paths.profileFile(named: "notes.txt"))
+        try fileManager.createSymbolicLink(
+            atPath: paths.profileFile(named: "link.yaml").path,
+            withDestinationPath: "/etc/hosts"
+        )
+
+        let service = BackupService(paths: paths)
+        let record = try service.createLocalBackup()
+        let backupURL = paths.backupsDirectory.appendingPathComponent(record.filename)
+        let listing = try ProcessExecution.run(executable: "/usr/bin/unzip", arguments: ["-Z1", backupURL.path])
+        XCTAssertEqual(listing.status, 0, listing.stderr)
+        let entries = Set(listing.stdout.split(whereSeparator: \.isNewline).map(String.init))
+        XCTAssertTrue(entries.contains("profiles/Script.js"))
+        XCTAssertTrue(entries.contains("profiles/test.yaml"))
+        XCTAssertFalse(entries.contains("profiles/link.yaml"))
+        XCTAssertFalse(entries.contains("profiles/sub/nested.yaml"))
+        XCTAssertFalse(entries.contains("profiles/.hidden.yaml"))
+        XCTAssertFalse(entries.contains("profiles/notes.txt"))
+
+        let extracted = try ProcessExecution.run(executable: "/usr/bin/unzip", arguments: ["-p", backupURL.path, "verge.yaml"])
+        XCTAssertEqual(extracted.status, 0, extracted.stderr)
+        let parsed = try YAMLValue.parse(extracted.stdout)
+        let map = try XCTUnwrap(parsed.objectValue)
+        XCTAssertNil(map["webdav_url"])
+        XCTAssertNil(map["webdav_username"])
+        XCTAssertNil(map["webdav_password"])
+        XCTAssertEqual(map["extra_key"]?.stringValue, "keep")
+
+        let backupDirAttributes = try fileManager.attributesOfItem(atPath: paths.backupsDirectory.path)
+        let backupDirPerms = (backupDirAttributes[.posixPermissions] as? NSNumber)?.intValue ?? 0
+        XCTAssertEqual(backupDirPerms & 0o777, 0o700)
+        let archiveAttributes = try fileManager.attributesOfItem(atPath: backupURL.path)
+        let archivePerms = (archiveAttributes[.posixPermissions] as? NSNumber)?.intValue ?? 0
+        XCTAssertEqual(archivePerms & 0o777, 0o600)
+    }
+
+    func testCreateLocalBackupRejectsInvalidVergeAndProfileWithoutPublishing() throws {
+        try seedData()
+        let service = BackupService(paths: paths)
+
+        try writeText("mode: [unterminated\n", to: paths.configFile)
+        XCTAssertThrowsError(try service.createLocalBackup())
+        XCTAssertTrue(service.listLocalBackups().isEmpty)
+
+        try writeText("mode: rule\n", to: paths.configFile)
+        try writeText("- not-a-mapping\n", to: paths.profileFile(named: "test.yaml"))
+        XCTAssertThrowsError(try service.createLocalBackup())
+        XCTAssertTrue(service.listLocalBackups().isEmpty)
+    }
+
+    func testRestoreRejectsUnrelatedUnknownAndIncompleteArchivesWithoutChangingLiveData() throws {
+        try seedData()
+        let service = BackupService(paths: paths)
+        try mutateLiveData()
+
+        let unrelated = try makeZip(named: "unrelated.zip") { directory in
+            try self.writeText("hello\n", to: directory.appendingPathComponent("notes.txt"))
+        }
+        XCTAssertThrowsError(try service.restoreLocalBackup(named: unrelated.lastPathComponent))
+        try assertLiveDataUnchanged()
+
+        let extra = try makeZip(named: "extra-entry.zip") { directory in
+            try self.seedArchiveFiles(to: directory)
+            try self.writeText("log\n", to: directory.appendingPathComponent("logs/latest.log"))
+        }
+        XCTAssertThrowsError(try service.restoreLocalBackup(named: extra.lastPathComponent))
+        try assertLiveDataUnchanged()
+
+        let missing = try makeZip(named: "missing-core.zip") { directory in
+            try self.writeText("mode: rule\n", to: directory.appendingPathComponent("verge.yaml"))
+        }
+        XCTAssertThrowsError(try service.restoreLocalBackup(named: missing.lastPathComponent))
+        try assertLiveDataUnchanged()
+    }
+
+    func testRestoreRejectsInvalidProfileYAMLAndAcceptsScriptProfiles() throws {
+        try seedData()
+        let service = BackupService(paths: paths)
+        try mutateLiveData()
+
+        let badProfile = try makeZip(named: "bad-profile.zip") { directory in
+            try self.seedArchiveFiles(to: directory, profileFiles: ["test.yaml": "- not-a-mapping\n"])
+        }
+        XCTAssertThrowsError(try service.restoreLocalBackup(named: badProfile.lastPathComponent))
+        try assertLiveDataUnchanged()
+
+        let badSyntax = try makeZip(named: "bad-profile-syntax.zip") { directory in
+            try self.seedArchiveFiles(to: directory, profileFiles: ["test.yaml": "proxies: [unterminated\n"])
+        }
+        XCTAssertThrowsError(try service.restoreLocalBackup(named: badSyntax.lastPathComponent))
+        try assertLiveDataUnchanged()
+
+        let goodScript = try makeZip(named: "good-script.zip") { directory in
+            try self.seedArchiveFiles(to: directory, profileFiles: [
+                "test.yaml": "proxies: []\n",
+                "Script.js": "function main(config) { return config; }\n",
+            ])
+        }
+        try service.restoreLocalBackup(named: goodScript.lastPathComponent)
+        XCTAssertEqual(try String(contentsOf: paths.configFile, encoding: .utf8), "mode: rule\n")
+        XCTAssertEqual(try String(contentsOf: paths.profileFile(named: "test.yaml"), encoding: .utf8), "proxies: []\n")
+        XCTAssertTrue(fileManager.fileExists(atPath: paths.profileFile(named: "Script.js").path))
+    }
+
+    func testRestoreRollsBackAllChangesWhenAWriteFails() throws {
+        try seedData()
+        let service = BackupService(paths: paths)
+        let record = try service.createLocalBackup()
+
+        try mutateLiveData()
+        try fileManager.removeItem(at: paths.profileFile(named: "test.yaml"))
+        let profileDirectoryAttributes = try fileManager.attributesOfItem(atPath: paths.profilesDirectory.path)
+        let originalDirectoryPermissions = (profileDirectoryAttributes[.posixPermissions] as? NSNumber)?.intValue ?? 0o700
+        try fileManager.setAttributes([.posixPermissions: 0o500], ofItemAtPath: paths.profilesDirectory.path)
+        defer {
+            try? fileManager.setAttributes([.posixPermissions: originalDirectoryPermissions], ofItemAtPath: paths.profilesDirectory.path)
+        }
+
+        XCTAssertThrowsError(try service.restoreLocalBackup(named: record.filename))
+        XCTAssertEqual(try String(contentsOf: paths.configFile, encoding: .utf8), "changed-verge\n")
+        XCTAssertEqual(try String(contentsOf: paths.clashFile, encoding: .utf8), "changed-clash\n")
+        XCTAssertEqual(try String(contentsOf: paths.profilesFile, encoding: .utf8), "changed-profiles\n")
+        XCTAssertEqual(try String(contentsOf: paths.dnsConfigFile, encoding: .utf8), "changed-dns\n")
+        XCTAssertFalse(fileManager.fileExists(atPath: paths.profileFile(named: "test.yaml").path))
+    }
+
+    func testImportValidatesArchiveBeforeReplacingExistingBackup() throws {
+        try seedData()
+        let service = BackupService(paths: paths)
+        let record = try service.createLocalBackup()
+        let sourceBackup = paths.backupsDirectory.appendingPathComponent(record.filename)
+
+        let validSource = root.appendingPathComponent("valid-import/shared.zip")
+        try fileManager.createDirectory(at: validSource.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try fileManager.copyItem(at: sourceBackup, to: validSource)
+        let imported = try service.importLocalBackup(from: validSource)
+        XCTAssertEqual(imported.filename, "shared.zip")
+        let destination = paths.backupsDirectory.appendingPathComponent("shared.zip")
+        let importedData = try Data(contentsOf: destination)
+
+        let invalidSource = root.appendingPathComponent("invalid-import/shared.zip")
+        try fileManager.createDirectory(at: invalidSource.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try writeText("not a zip\n", to: invalidSource)
+        XCTAssertThrowsError(try service.importLocalBackup(from: invalidSource))
+        XCTAssertEqual(try Data(contentsOf: destination), importedData)
+        XCTAssertTrue(fileManager.fileExists(atPath: sourceBackup.path))
+
+        let newInvalidSource = root.appendingPathComponent("invalid-import/new-bad.zip")
+        try writeText("not a zip\n", to: newInvalidSource)
+        XCTAssertThrowsError(try service.importLocalBackup(from: newInvalidSource))
+        XCTAssertFalse(fileManager.fileExists(atPath: paths.backupsDirectory.appendingPathComponent("new-bad.zip").path))
+    }
+
+    func testWebDAVDownloadUsesRestrictedTempFilesAndImportCleansUp() async throws {
+        try seedData()
+        let setupService = BackupService(paths: paths)
+        let record = try setupService.createLocalBackup()
+        let zipData = try Data(contentsOf: paths.backupsDirectory.appendingPathComponent(record.filename))
+
+        WebDAVMockURLProtocol.setHandler { request in
+            if request.httpMethod == "GET" {
+                return .success(.init(status: 200, headers: [:], body: zipData))
+            }
+            return .success(.init(status: 404, headers: [:], body: Data()))
+        }
+        let service = BackupService(paths: paths, session: WebDAVMockURLProtocol.makeSession())
+        let config = WebDAVConfig(url: "https://dav.example.com/dav/backups", username: "user", password: "pass")
+        let downloaded = try await service.downloadWebDAV(config: config, named: "remote-backup.zip")
+        let directory = downloaded.deletingLastPathComponent()
+        let directoryAttributes = try fileManager.attributesOfItem(atPath: directory.path)
+        let directoryPermissions = (directoryAttributes[.posixPermissions] as? NSNumber)?.intValue ?? 0
+        let downloadedAttributes = try fileManager.attributesOfItem(atPath: downloaded.path)
+        let filePermissions = (downloadedAttributes[.posixPermissions] as? NSNumber)?.intValue ?? 0
+        XCTAssertEqual(directoryPermissions & 0o777, 0o700)
+        XCTAssertEqual(filePermissions & 0o777, 0o600)
+        XCTAssertEqual(try Data(contentsOf: downloaded), zipData)
+
+        let imported = try service.importLocalBackup(from: downloaded)
+        XCTAssertEqual(imported.filename, "remote-backup.zip")
+        XCTAssertFalse(fileManager.fileExists(atPath: directory.path))
+    }
+
+    func testWebDAVSameOriginRedirectsAreFollowedAndUnsafeRedirectsRejected() async throws {
+        let xml = """
+        <?xml version="1.0" encoding="utf-8"?>
+        <d:multistatus xmlns:d="DAV:">
+          <d:response>
+            <d:href>/dav/backups/a.zip</d:href>
+            <d:propstat><d:prop><d:getlastmodified>Thu, 01 Jan 2026 10:00:00 GMT</d:getlastmodified><d:getcontentlength>16</d:getcontentlength><d:resourcetype/></d:prop></d:propstat>
+          </d:response>
+        </d:multistatus>
+        """
+        let lock = NSLock()
+        var redirected = false
+        WebDAVMockURLProtocol.setHandler { request in
+            lock.lock()
+            let shouldRedirect = !redirected && request.url?.absoluteString == "https://dav.example.com/old/"
+            if shouldRedirect { redirected = true }
+            lock.unlock()
+            if shouldRedirect {
+                return .success(.init(status: 302, headers: ["Location": "https://dav.example.com/dav/backups/"], body: Data()))
+            }
+            return .success(.init(status: 207, headers: [:], body: Data(xml.utf8)))
+        }
+        let service = BackupService(paths: paths, session: WebDAVMockURLProtocol.makeSession())
+        let config = WebDAVConfig(url: "https://dav.example.com/old", username: "", password: "")
+        let records = try await service.listWebDAV(config: config)
+        XCTAssertEqual(records.map(\.filename), ["a.zip"])
+        XCTAssertEqual(WebDAVMockURLProtocol.requests.map { $0.url?.absoluteString ?? "" }, [
+            "https://dav.example.com/old/",
+            "https://dav.example.com/dav/backups/",
+        ])
+
+        WebDAVMockURLProtocol.setHandler { _ in
+            .success(.init(status: 302, headers: ["Location": "https://evil.example.com/dav/backups/"], body: Data()))
+        }
+        do {
+            _ = try await service.listWebDAV(config: config)
+            XCTFail("Expected cross-origin redirect to be rejected")
+        } catch let error as AppError {
+            XCTAssertTrue(error.message.lowercased().contains("redirect"))
+        }
+        XCTAssertEqual(WebDAVMockURLProtocol.requests.count, 1)
+
+        WebDAVMockURLProtocol.setHandler { _ in
+            .success(.init(status: 302, headers: ["Location": "http://dav.example.com/dav/backups/"], body: Data()))
+        }
+        do {
+            _ = try await service.listWebDAV(config: config)
+            XCTFail("Expected HTTPS to HTTP downgrade to be rejected")
+        } catch {
+            XCTAssertTrue(error is AppError)
+        }
+
+        var loopbackRedirected = false
+        WebDAVMockURLProtocol.setHandler { request in
+            if !loopbackRedirected, request.url?.absoluteString == "http://127.0.0.1:8080/dav/" {
+                loopbackRedirected = true
+                return .success(.init(status: 302, headers: ["Location": "http://127.0.0.1:8080/dav/backups/"], body: Data()))
+            }
+            return .success(.init(status: 207, headers: [:], body: Data(xml.utf8)))
+        }
+        let loopbackConfig = WebDAVConfig(url: "http://127.0.0.1:8080/dav", username: "", password: "")
+        _ = try await service.listWebDAV(config: loopbackConfig)
+        XCTAssertEqual(WebDAVMockURLProtocol.requests.count, 2)
+
+        WebDAVMockURLProtocol.setHandler { _ in
+            .success(.init(status: 302, headers: ["Location": "http://localhost:8080/dav/backups/"], body: Data()))
+        }
+        do {
+            _ = try await service.listWebDAV(config: loopbackConfig)
+            XCTFail("Expected redirect to a different loopback host to be rejected")
+        } catch {
+            XCTAssertTrue(error is AppError)
+        }
+    }
+
+    func testWebDAVRejectsRedirectLoops() async throws {
+        WebDAVMockURLProtocol.setHandler { _ in
+            .success(.init(status: 302, headers: ["Location": "https://dav.example.com/dav/backups/"], body: Data()))
+        }
+        let service = BackupService(paths: paths, session: WebDAVMockURLProtocol.makeSession())
+        let config = WebDAVConfig(url: "https://dav.example.com/dav/backups", username: "", password: "")
+        do {
+            _ = try await service.listWebDAV(config: config)
+            XCTFail("Expected redirect loop to be rejected")
+        } catch let error as AppError {
+            XCTAssertTrue(error.message.lowercased().contains("redirect"))
+        }
+        XCTAssertEqual(WebDAVMockURLProtocol.requests.count, BackupService.maxWebDAVRedirects + 1)
+    }
+
+    func testWebDAVListRejectsHTMLMalformedXMLAndOversizedResponses() async throws {
+        let service = BackupService(paths: paths, session: WebDAVMockURLProtocol.makeSession())
+        let config = WebDAVConfig(url: "https://dav.example.com/dav/backups", username: "", password: "")
+
+        WebDAVMockURLProtocol.setHandler { _ in
+            .success(.init(status: 200, headers: [:], body: Data("<html><body>not webdav</body></html>".utf8)))
+        }
+        do {
+            _ = try await service.listWebDAV(config: config)
+            XCTFail("Expected HTML response to be rejected")
+        } catch let error as AppError {
+            XCTAssertTrue(error.message.contains("XML"))
+        }
+
+        WebDAVMockURLProtocol.setHandler { _ in
+            .success(.init(status: 207, headers: [:], body: Data("<d:multistatus".utf8)))
+        }
+        do {
+            _ = try await service.listWebDAV(config: config)
+            XCTFail("Expected malformed XML to be rejected")
+        } catch {
+            XCTAssertTrue(error is AppError)
+        }
+
+        let xml = """
+        <?xml version="1.0" encoding="utf-8"?>
+        <d:multistatus xmlns:d="DAV:"></d:multistatus>
+        """
+        WebDAVMockURLProtocol.setHandler { _ in
+            .success(.init(status: 207, headers: ["Content-Length": "999999999"], body: Data(xml.utf8)))
+        }
+        do {
+            _ = try await service.listWebDAV(config: config)
+            XCTFail("Expected oversized response to be rejected")
+        } catch {
+            XCTAssertTrue(error is AppError)
+        }
+    }
+
+    func testWebDAVUploadCreatesMissingDirectoryWithMKCOLAndStreamsFile() async throws {
+        try seedData()
+        let lock = NSLock()
+        var putAttempts = 0
+        WebDAVMockURLProtocol.setHandler { request in
+            if request.httpMethod == "PUT" {
+                lock.lock()
+                let attempt = putAttempts
+                putAttempts += 1
+                lock.unlock()
+                return .success(.init(status: attempt == 0 ? 404 : 201, headers: [:], body: Data()))
+            }
+            if request.httpMethod == "MKCOL" {
+                return .success(.init(status: 201, headers: [:], body: Data()))
+            }
+            return .success(.init(status: 405, headers: [:], body: Data()))
+        }
+        let service = BackupService(paths: paths, session: WebDAVMockURLProtocol.makeSession())
+        let config = WebDAVConfig(url: "https://dav.example.com/dav/backups", username: "user", password: "pass")
+        let record = try await service.uploadWebDAV(config: config)
+        XCTAssertTrue(record.filename.hasSuffix(".zip"))
+        XCTAssertGreaterThan(record.size, 0)
+
+        let requests = WebDAVMockURLProtocol.requests
+        XCTAssertEqual(requests.map { $0.httpMethod ?? "" }, ["PUT", "MKCOL", "PUT"])
+        XCTAssertEqual(requests[1].url?.absoluteString, "https://dav.example.com/dav/backups/")
+        XCTAssertEqual(requests[1].value(forHTTPHeaderField: "Authorization"), "Basic dXNlcjpwYXNz")
+        XCTAssertEqual(requests[0].value(forHTTPHeaderField: "Content-Length"), String(record.size))
+        XCTAssertEqual(requests[2].value(forHTTPHeaderField: "Content-Length"), String(record.size))
+        XCTAssertEqual(requests[2].value(forHTTPHeaderField: "Content-Type"), "application/zip")
+    }
+
+    func testWebDAVListCreatesMissingDirectoryTreatsMKCOL405AsSuccess() async throws {
+        let xml = """
+        <?xml version="1.0" encoding="utf-8"?>
+        <d:multistatus xmlns:d="DAV:"><d:response><d:href>/dav/backups/a.zip</d:href><d:propstat><d:prop><d:getcontentlength>1</d:getcontentlength></d:prop></d:propstat></d:response></d:multistatus>
+        """
+        let lock = NSLock()
+        var propfindAttempts = 0
+        WebDAVMockURLProtocol.setHandler { request in
+            if request.httpMethod == "PROPFIND" {
+                lock.lock()
+                let attempt = propfindAttempts
+                propfindAttempts += 1
+                lock.unlock()
+                if attempt == 0 {
+                    return .success(.init(status: 404, headers: [:], body: Data()))
+                }
+                return .success(.init(status: 207, headers: [:], body: Data(xml.utf8)))
+            }
+            if request.httpMethod == "MKCOL" {
+                return .success(.init(status: 405, headers: [:], body: Data()))
+            }
+            return .success(.init(status: 500, headers: [:], body: Data()))
+        }
+        let service = BackupService(paths: paths, session: WebDAVMockURLProtocol.makeSession())
+        let config = WebDAVConfig(url: "https://dav.example.com/dav/backups", username: "", password: "")
+        let records = try await service.listWebDAV(config: config)
+        XCTAssertEqual(records.map(\.filename), ["a.zip"])
+        XCTAssertEqual(WebDAVMockURLProtocol.requests.map { $0.httpMethod ?? "" }, ["PROPFIND", "MKCOL", "PROPFIND"])
+        XCTAssertEqual(WebDAVMockURLProtocol.requests[1].url?.absoluteString, "https://dav.example.com/dav/backups/")
+    }
+
+    func testWebDAVMKCOLConflictIsReported() async throws {
+        try seedData()
+        WebDAVMockURLProtocol.setHandler { request in
+            if request.httpMethod == "PUT" {
+                return .success(.init(status: 404, headers: [:], body: Data()))
+            }
+            if request.httpMethod == "MKCOL" {
+                return .success(.init(status: 409, headers: [:], body: Data("conflict".utf8)))
+            }
+            return .success(.init(status: 500, headers: [:], body: Data()))
+        }
+        let service = BackupService(paths: paths, session: WebDAVMockURLProtocol.makeSession())
+        let config = WebDAVConfig(url: "https://dav.example.com/dav/backups", username: "", password: "")
+        do {
+            _ = try await service.uploadWebDAV(config: config)
+            XCTFail("Expected MKCOL 409 to fail upload")
+        } catch let error as AppError {
+            XCTAssertTrue(error.message.contains("409"))
+        }
+        XCTAssertEqual(WebDAVMockURLProtocol.requests.map { $0.httpMethod ?? "" }, ["PUT", "MKCOL"])
+    }
+
+    func testWebDAVUploadFollowsSameOriginRedirect() async throws {
+        try seedData()
+        let lock = NSLock()
+        var putAttempts = 0
+        WebDAVMockURLProtocol.setHandler { request in
+            if request.httpMethod == "PUT" {
+                lock.lock()
+                let attempt = putAttempts
+                putAttempts += 1
+                lock.unlock()
+                if attempt == 0 {
+                    return .success(.init(
+                        status: 307,
+                        headers: ["Location": "https://dav.example.com/dav/backups/redirected.zip"],
+                        body: Data()
+                    ))
+                }
+                return .success(.init(status: 201, headers: [:], body: Data()))
+            }
+            return .success(.init(status: 500, headers: [:], body: Data()))
+        }
+        let service = BackupService(paths: paths, session: WebDAVMockURLProtocol.makeSession())
+        let config = WebDAVConfig(url: "https://dav.example.com/dav/backups", username: "user", password: "pass")
+        let record = try await service.uploadWebDAV(config: config)
+        let requests = WebDAVMockURLProtocol.requests
+        XCTAssertEqual(requests.count, 2)
+        XCTAssertEqual(requests.map { $0.httpMethod ?? "" }, ["PUT", "PUT"])
+        XCTAssertEqual(requests[1].url?.absoluteString, "https://dav.example.com/dav/backups/redirected.zip")
+        XCTAssertEqual(requests[1].value(forHTTPHeaderField: "Content-Length"), String(record.size))
+    }
+
+    func testDownloadRejectsOversizedResponseAndCleansUpStaleTemporaryItems() async throws {
+        let temp = fileManager.temporaryDirectory
+        let staleURL = temp.appendingPathComponent("clash-verge-webdav-stale-\(UUID().uuidString)", isDirectory: true)
+        try fileManager.createDirectory(at: staleURL, withIntermediateDirectories: true)
+        try fileManager.setAttributes([.modificationDate: Date(timeIntervalSinceNow: -7200)], ofItemAtPath: staleURL.path)
+        let freshURL = temp.appendingPathComponent("clash-verge-webdav-fresh-\(UUID().uuidString)", isDirectory: true)
+        try fileManager.createDirectory(at: freshURL, withIntermediateDirectories: true)
+        defer { try? fileManager.removeItem(at: freshURL) }
+
+        let service = BackupService(paths: paths, session: WebDAVMockURLProtocol.makeSession())
+        service.cleanupStaleTemporaryItems(olderThan: 3600)
+        XCTAssertFalse(fileManager.fileExists(atPath: staleURL.path))
+        XCTAssertTrue(fileManager.fileExists(atPath: freshURL.path))
+
+        try fileManager.createDirectory(at: paths.backupsDirectory, withIntermediateDirectories: true)
+        let staleTempZip = paths.backupsDirectory.appendingPathComponent(".tmp-stale.zip")
+        try Data("x".utf8).write(to: staleTempZip)
+        try fileManager.setAttributes([.modificationDate: Date(timeIntervalSinceNow: -7200)], ofItemAtPath: staleTempZip.path)
+        service.cleanupStaleBackupDirectoryItems(olderThan: 3600)
+        XCTAssertFalse(fileManager.fileExists(atPath: staleTempZip.path))
+
+        let namesBefore: [String] = (try? fileManager.contentsOfDirectory(atPath: temp.path))?.filter { $0.hasPrefix("clash-verge-webdav-") } ?? []
+        let before = Set(namesBefore)
+        WebDAVMockURLProtocol.setHandler { _ in
+            .success(.init(status: 200, headers: ["Content-Length": "999999999999"], body: Data("small".utf8)))
+        }
+        let config = WebDAVConfig(url: "https://dav.example.com/dav/backups", username: "", password: "")
+        do {
+            _ = try await service.downloadWebDAV(config: config, named: "big.zip")
+            XCTFail("Expected oversized download to be rejected")
+        } catch {
+            XCTAssertTrue(error is AppError)
+        }
+        let namesAfter: [String] = (try? fileManager.contentsOfDirectory(atPath: temp.path))?.filter { $0.hasPrefix("clash-verge-webdav-") } ?? []
+        let after = Set(namesAfter)
+        XCTAssertEqual(after, before)
+    }
+
+    func testWebDAVRejectsNonLoopbackHTTPAndBuildsLegacyURL() {
+        XCTAssertNil(BackupService.normalizedWebDAVBase("http://example.com/dav"))
+        XCTAssertNil(BackupService.normalizedWebDAVBase("http://192.168.1.10/dav"))
+        XCTAssertNil(BackupService.normalizedWebDAVBase("http://127.0.0.1.evil.com/dav"))
+        XCTAssertNotNil(BackupService.normalizedWebDAVBase("http://localhost:8080/dav"))
+        XCTAssertNotNil(BackupService.normalizedWebDAVBase("http://[::1]:8080/dav"))
+        XCTAssertEqual(
+            BackupService.legacyWebDAVBase("https://dav.example.com/backups"),
+            "https://dav.example.com/backups/clash-verge-rev-backup/"
+        )
+    }
+
+    func testAutomaticBackupNamingRetentionAndThrottling() throws {
+        try seedData()
+        let service = BackupService(paths: paths)
+        XCTAssertTrue(BackupService.isAutomaticBackupFilename("macos-backup-2026-01-01_10-00-00-auto.zip"))
+        XCTAssertTrue(BackupService.isAutomaticBackupFilename("macos-backup-2026-01-01_10-00-00-auto-2.zip"))
+        XCTAssertFalse(BackupService.isAutomaticBackupFilename("macos-backup-2026-01-01_10-00-00.zip"))
+
+        let manual = try service.createLocalBackup()
+        XCTAssertFalse(BackupService.isAutomaticBackupFilename(manual.filename))
+        let firstAuto = try service.createAutomaticBackup()
+        let secondAuto = try service.createAutomaticBackup()
+        XCTAssertTrue(BackupService.isAutomaticBackupFilename(firstAuto.filename))
+        XCTAssertTrue(BackupService.isAutomaticBackupFilename(secondAuto.filename))
+        XCTAssertEqual(service.listAutomaticBackups().count, 2)
+
+        let oldDate = Date(timeIntervalSince1970: 1_700_000_000)
+        let newDate = Date(timeIntervalSince1970: 1_700_003_600)
+        try fileManager.setAttributes(
+            [.modificationDate: oldDate],
+            ofItemAtPath: paths.backupsDirectory.appendingPathComponent(firstAuto.filename).path
+        )
+        try fileManager.setAttributes(
+            [.modificationDate: newDate],
+            ofItemAtPath: paths.backupsDirectory.appendingPathComponent(secondAuto.filename).path
+        )
+        XCTAssertNil(try service.createAutomaticBackupIfDue(interval: 3600, now: newDate))
+        try service.pruneAutomaticBackups(keeping: 1)
+        XCTAssertEqual(service.listAutomaticBackups().map(\.filename), [secondAuto.filename])
+        XCTAssertTrue(fileManager.fileExists(atPath: paths.backupsDirectory.appendingPathComponent(manual.filename).path))
+
+        let thirdAuto = try service.createAutomaticBackupIfDue(interval: 3600, now: newDate.addingTimeInterval(3600))
+        XCTAssertNotNil(thirdAuto)
+        XCTAssertTrue(BackupService.isAutomaticBackupFilename(thirdAuto?.filename ?? ""))
     }
 }

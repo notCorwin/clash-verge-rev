@@ -31,13 +31,12 @@
       "status": {
         "systemProxyEnabled": "System proxy is enabled, your applications will access the network through the proxy",
         "systemProxyDisabled": "System proxy is disabled, it is recommended for most users to turn on this option",
-        "tunModeServiceRequired": "TUN mode requires service mode, please install the service first",
-        "tunModeEnabled": "TUN mode is enabled, applications will access the network through the virtual network card",
-        "tunModeDisabled": "TUN mode is disabled, suitable for special applications"
+        "tunModeEnabled": "وضع TUN مفعّل",
+        "tunModeDisabled": "وضع TUN معطّل"
       },
       "tooltips": {
         "systemProxy": "عند التمكين، سيتم تعديل إعدادات الوكيل في نظام التشغيل. إذا فشل التمكين، فقم بتعديل إعدادات الوكيل في النظام يدويًا.",
-        "tunMode": "TUN mode can take over all application traffic, suitable for special applications that do not follow the system proxy settings"
+        "tunMode": "يمرر وضع TUN حركة TCP وUDP وDNS بشكل شفاف عبر امتداد شبكة macOS"
       }
     },
     "clashInfo": {
@@ -64,10 +63,7 @@
       },
       "badges": {
         "notRunning": "النواة لا تعمل",
-        "adminMode": "Administrator Mode",
-        "serviceMode": "وضع الخدمة",
-        "sidecarMode": "User Mode",
-        "adminServiceMode": "Admin + Service Mode"
+        "sidecarMode": "User Mode"
       }
     },
     "ipInfo": {

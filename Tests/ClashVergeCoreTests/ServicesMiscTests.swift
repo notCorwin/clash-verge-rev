@@ -1,5 +1,70 @@
+import Darwin
+import Foundation
 import XCTest
 @testable import ClashVergeCore
+
+private final class MockURLProtocol: URLProtocol {
+    struct Stub {
+        let statusCode: Int
+        let body: Data
+    }
+
+    private static let lock = NSLock()
+    private static var stub: Stub?
+    private static var capturedRequest: URLRequest?
+
+    static func set(_ stub: Stub?) {
+        lock.lock()
+        self.stub = stub
+        capturedRequest = nil
+        lock.unlock()
+    }
+
+    static var lastRequest: URLRequest? {
+        lock.lock()
+        defer { lock.unlock() }
+        return capturedRequest
+    }
+
+    private static func currentStub() -> Stub? {
+        lock.lock()
+        defer { lock.unlock() }
+        return stub
+    }
+
+    private static func capture(_ request: URLRequest) {
+        lock.lock()
+        capturedRequest = request
+        lock.unlock()
+    }
+
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+
+    override func startLoading() {
+        Self.capture(request)
+        guard let stub = Self.currentStub(),
+              let url = request.url,
+              let response = HTTPURLResponse(
+                  url: url,
+                  statusCode: stub.statusCode,
+                  httpVersion: "HTTP/1.1",
+                  headerFields: [
+                      "Content-Type": "application/json",
+                      "Content-Length": "\(stub.body.count)",
+                  ]
+              )
+        else {
+            client?.urlProtocol(self, didFailWithError: URLError(.badServerResponse))
+            return
+        }
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: stub.body)
+        client?.urlProtocolDidFinishLoading(self)
+    }
+
+    override func stopLoading() {}
+}
 
 final class ServicesMiscTests: XCTestCase {
     private let fileManager = FileManager.default
@@ -81,6 +146,119 @@ final class ServicesMiscTests: XCTestCase {
         XCTAssertFalse(service.isEnabled)
     }
 
+    func testLaunchAgentFilenameMatchesLabelWithSuffix() throws {
+        let home = try makeTemporaryDirectory("launch-suffix-home")
+        defer { try? fileManager.removeItem(at: home) }
+
+        let service = LaunchAtLoginService(
+            homeDirectory: home,
+            useServiceManagement: false,
+            bundleID: "io.example.launch-suffix",
+            executablePath: "/tmp/Example App",
+            labelSuffix: "login"
+        )
+        let expectedURL = home
+            .appendingPathComponent("Library", isDirectory: true)
+            .appendingPathComponent("LaunchAgents", isDirectory: true)
+            .appendingPathComponent("io.example.launch-suffix.login.plist")
+        XCTAssertEqual(service.launchAgentURL.standardizedFileURL, expectedURL.standardizedFileURL)
+
+        try service.setEnabled(true)
+        XCTAssertTrue(service.isEnabled)
+        XCTAssertTrue(fileManager.fileExists(atPath: expectedURL.path))
+        let contents = try XCTUnwrap(LaunchAgentPlist.parse(try Data(contentsOf: expectedURL)))
+        XCTAssertEqual(contents.label, "io.example.launch-suffix.login")
+        XCTAssertEqual(contents.programArguments, ["/tmp/Example App"])
+        XCTAssertEqual(contents.runAtLoad, true)
+
+        try service.setEnabled(false)
+        XCTAssertFalse(service.isEnabled)
+        XCTAssertFalse(fileManager.fileExists(atPath: expectedURL.path))
+    }
+
+    func testLaunchAgentOwnershipValidation() {
+        let contents = LaunchAgentPlist.parse(LaunchAgentPlist.make(
+            bundleID: "io.example.app",
+            executablePath: "/Applications/Example.app/Contents/MacOS/Example"
+        ))
+        let parsed = try? XCTUnwrap(contents)
+        XCTAssertNotNil(parsed)
+        guard let valid = parsed else { return }
+        XCTAssertTrue(LaunchAtLoginService.legacyLaunchAgentBelongsToApplication(
+            valid,
+            bundleID: "io.example.app",
+            executablePath: "/Applications/Example.app/Contents/MacOS/Example"
+        ))
+        // Relocated app bundle with the same executable name is still ours.
+        XCTAssertTrue(LaunchAtLoginService.legacyLaunchAgentBelongsToApplication(
+            valid,
+            bundleID: "io.example.app",
+            executablePath: "/Users/me/Applications/Example.app/Contents/MacOS/Example"
+        ))
+        // Exact matching refuses moved paths.
+        XCTAssertFalse(LaunchAtLoginService.legacyLaunchAgentBelongsToApplication(
+            valid,
+            bundleID: "io.example.app",
+            executablePath: "/Users/me/Applications/Example.app/Contents/MacOS/Example",
+            requireExactExecutable: true
+        ))
+        XCTAssertFalse(LaunchAtLoginService.legacyLaunchAgentBelongsToApplication(
+            valid,
+            bundleID: "com.other.app",
+            executablePath: "/Applications/Example.app/Contents/MacOS/Example"
+        ))
+        XCTAssertFalse(LaunchAtLoginService.legacyLaunchAgentBelongsToApplication(
+            valid,
+            bundleID: "io.example.app",
+            executablePath: "/Applications/Other.app/Contents/MacOS/Other"
+        ))
+        XCTAssertNil(LaunchAgentPlist.parse("not a plist"))
+    }
+
+    func testLaunchAtLoginIsEnabledValidatesPlistAndCleansLegacyDevelopmentAgent() throws {
+        let home = try makeTemporaryDirectory("launch-legacy-home")
+        defer { try? fileManager.removeItem(at: home) }
+        let launchAgents = home
+            .appendingPathComponent("Library", isDirectory: true)
+            .appendingPathComponent("LaunchAgents", isDirectory: true)
+        try fileManager.createDirectory(at: launchAgents, withIntermediateDirectories: true)
+
+        let service = LaunchAtLoginService(
+            homeDirectory: home,
+            useServiceManagement: false,
+            bundleID: "io.example.launch-legacy",
+            executablePath: "/tmp/Example App"
+        )
+
+        // A foreign/malformed plist at our URL is not reported as enabled.
+        let foreign = LaunchAgentPlist.make(bundleID: "com.other.app", executablePath: "/tmp/Other")
+        try Data(foreign.utf8).write(to: service.launchAgentURL)
+        XCTAssertFalse(service.isEnabled)
+        try Data("garbage".utf8).write(to: service.launchAgentURL)
+        XCTAssertFalse(service.isEnabled)
+
+        // Old development builds polluted the release bundle identifier's plist.
+        let releaseLegacyURL = launchAgents.appendingPathComponent("\(AppPaths.releaseBundleID).plist")
+        let foreignRelease = LaunchAgentPlist.make(
+            bundleID: AppPaths.releaseBundleID,
+            executablePath: "/Applications/Clash Verge.app/Contents/MacOS/ClashVerge"
+        )
+        try Data(foreignRelease.utf8).write(to: releaseLegacyURL)
+        XCTAssertFalse(service.isEnabled)
+        XCTAssertTrue(fileManager.fileExists(atPath: releaseLegacyURL.path), "Foreign app plist must not be removed")
+
+        let ownReleaseLegacy = LaunchAgentPlist.make(
+            bundleID: AppPaths.releaseBundleID,
+            executablePath: "/tmp/Example App"
+        )
+        try Data(ownReleaseLegacy.utf8).write(to: releaseLegacyURL)
+        XCTAssertFalse(service.isEnabled)
+        XCTAssertFalse(fileManager.fileExists(atPath: releaseLegacyURL.path))
+
+        try service.setEnabled(true)
+        XCTAssertTrue(service.isEnabled)
+    }
+
     // MARK: - NetworkInfo
 
     func testSystemInformationIsPopulated() {
@@ -131,6 +309,83 @@ final class ServicesMiscTests: XCTestCase {
         XCTAssertNil(NetworkInfoService.parsePublicIP(Data("{}".utf8)))
         XCTAssertNil(NetworkInfoService.parsePublicIP(Data(#"{"ip":""}"#.utf8)))
         XCTAssertNil(NetworkInfoService.parsePublicIP(Data(#"{"city":"Nowhere"}"#.utf8)))
+
+        for invalid in ["not-an-ip", "1.2.3", "999.1.1.1", "203.0.113.9/24", "203.0.113.9 ok", "fe80::1%en0"] {
+            XCTAssertFalse(NetworkInfoService.isValidIPAddress(invalid), invalid)
+            XCTAssertNil(NetworkInfoService.parsePublicIP(Data(#"{"ip":"\#(invalid)"}"#.utf8)), invalid)
+        }
+        XCTAssertTrue(NetworkInfoService.isValidIPAddress("203.0.113.9"))
+        XCTAssertTrue(NetworkInfoService.isValidIPAddress("2001:db8::1"))
+        let oversized = Data(repeating: 0x20, count: NetworkInfoService.maxPublicIPResponseBytes + 1)
+        XCTAssertNil(NetworkInfoService.parsePublicIP(oversized))
+    }
+
+    func testMacAddressParserUsesSdlLengthForLongInterfaceNames() {
+        let name = Array("bridge0".utf8)
+        let mac: [UInt8] = [0x02, 0x00, 0x00, 0x00, 0x00, 0x01]
+        let headerLength = 8
+        let total = headerLength + name.count + mac.count
+        let storage = UnsafeMutableRawPointer.allocate(byteCount: total, alignment: MemoryLayout<sockaddr_dl>.alignment)
+        defer { storage.deallocate() }
+        let bytes = storage.assumingMemoryBound(to: UInt8.self)
+        for index in 0..<total { bytes[index] = 0 }
+        bytes[0] = UInt8(total) // sdl_len
+        bytes[1] = UInt8(AF_LINK)
+        bytes[5] = UInt8(name.count) // sdl_nlen
+        bytes[6] = UInt8(mac.count) // sdl_alen
+        for (index, byte) in name.enumerated() { bytes[headerLength + index] = byte }
+        for (index, byte) in mac.enumerated() { bytes[headerLength + name.count + index] = byte }
+
+        XCTAssertEqual(
+            NetworkInfoService.macAddress(rawLinkLayerAddress: UnsafeRawPointer(storage)),
+            "02:00:00:00:00:01"
+        )
+
+        bytes[0] = UInt8(total - 1)
+        XCTAssertNil(NetworkInfoService.macAddress(rawLinkLayerAddress: UnsafeRawPointer(storage)))
+
+        bytes[0] = UInt8(total)
+        bytes[6] = 5
+        XCTAssertNil(NetworkInfoService.macAddress(rawLinkLayerAddress: UnsafeRawPointer(storage)))
+
+        bytes[6] = 6
+        for index in 0..<6 { bytes[headerLength + name.count + index] = 0 }
+        XCTAssertNil(NetworkInfoService.macAddress(rawLinkLayerAddress: UnsafeRawPointer(storage)))
+    }
+
+    private func makeMockSession() -> URLSession {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [MockURLProtocol.self]
+        return URLSession(configuration: configuration)
+    }
+
+    func testFetchPublicIPOfflineUsesTimeoutAndParsesResponse() async {
+        defer { MockURLProtocol.set(nil) }
+        MockURLProtocol.set(.init(statusCode: 200, body: Data(#"{"ip":"203.0.113.9","city":"Tokyo"}"#.utf8)))
+        let endpoint = URL(string: "https://mock.invalid/geo")!
+        let service = NetworkInfoService(session: makeMockSession(), endpoints: [endpoint])
+        let info = await service.fetchPublicIP()
+        XCTAssertEqual(info?.ip, "203.0.113.9")
+        XCTAssertEqual(info?.city, "Tokyo")
+        XCTAssertLessThanOrEqual(MockURLProtocol.lastRequest?.timeoutInterval ?? 0, 5)
+    }
+
+    func testFetchPublicIPOfflineRejectsOversizedResponseAndInvalidIP() async {
+        defer { MockURLProtocol.set(nil) }
+        let endpoint = URL(string: "https://mock.invalid/geo")!
+        let session = makeMockSession()
+
+        let padding = String(repeating: "a", count: NetworkInfoService.maxPublicIPResponseBytes)
+        let largeBody = Data(#"{"ip":"203.0.113.9","padding":"\#(padding)"}"#.utf8)
+        MockURLProtocol.set(.init(statusCode: 200, body: largeBody))
+        let largeService = NetworkInfoService(session: session, endpoints: [endpoint])
+        let largeResult = await largeService.fetchPublicIP()
+        XCTAssertNil(largeResult)
+
+        MockURLProtocol.set(.init(statusCode: 200, body: Data(#"{"ip":"not-an-ip"}"#.utf8)))
+        let invalidService = NetworkInfoService(session: session, endpoints: [endpoint])
+        let invalidResult = await invalidService.fetchPublicIP()
+        XCTAssertNil(invalidResult)
     }
 
     // MARK: - UpdateService
@@ -260,6 +515,98 @@ final class ServicesMiscTests: XCTestCase {
         XCTAssertTrue(output.contains("normal line stays"))
         XCTAssertTrue(output.contains("[REDACTED]"))
         XCTAssertTrue(output.contains("://[REDACTED]@dav.example.com/path"))
+    }
+
+    func testRedactCoversQueryParametersPathTokensUserinfoAndStartupScript() {
+        let input = """
+        https://example.com/api?key=querykey&token=querytoken&auth=queryauth&code=querycode&sig=querysig&pass=querypass&foo=bar
+        https://example.com/api/v1/token/pathsecret/rest
+        https://example.com/files/AbCdEf1234567890XyZ98765/report.pdf
+        https://user:mysecretpass@example.com/private
+        startup_script: |
+          curl -H "Authorization: Bearer script-token" https://example.com/?token=scriptquery
+          echo done
+        startup_script: "echo inline-secret"
+        """
+        let output = DiagnosticsService.redact(input)
+        for secret in [
+            "querykey", "querytoken", "queryauth", "querycode", "querysig", "querypass",
+            "pathsecret", "AbCdEf1234567890XyZ98765", "mysecretpass", "user:mysecretpass",
+            "script-token", "scriptquery", "inline-secret", "echo done",
+        ] {
+            XCTAssertFalse(output.contains(secret), "Secret leaked: \(secret)\n\(output)")
+        }
+        XCTAssertTrue(output.contains("foo=bar"))
+        XCTAssertTrue(output.contains("https://[REDACTED]@example.com/private"))
+        XCTAssertTrue(output.contains("/token/[REDACTED]"))
+        XCTAssertTrue(output.contains("/files/[REDACTED]/report.pdf"))
+        XCTAssertEqual(DiagnosticsService.redact(output), output, "Redaction should be idempotent")
+    }
+
+    func testRedactHandlesBlockScalarVariantsShortTokensAndMultilinePlainScalars() {
+        let input = """
+        startup_script: |2
+          echo secret-one
+        startup_script: |2- # trailing comment
+          echo secret-two
+        startup_script: |+2
+          echo secret-three
+        startup_script: >2-
+          echo secret-four
+        startup_script: echo secret-five
+          secret-five-continuation
+        https://example.com/api/aB3dE7f9/rest
+        https://example.com/files/QwErTyUiOpAsDfGhJkLzXcVbNm/report
+        https://example.com/files/qwertyuiopasdfghjklzxcvbnm/info
+        https://example.com/normal/path/static/report.pdf
+        """
+        let output = DiagnosticsService.redact(input)
+        for secret in [
+            "secret-one", "secret-two", "secret-three", "secret-four",
+            "secret-five", "secret-five-continuation",
+        ] {
+            XCTAssertFalse(output.contains(secret), "Secret leaked: \(secret)\n\(output)")
+        }
+        XCTAssertTrue(output.contains("https://example.com/api/[REDACTED]/rest"))
+        XCTAssertTrue(output.contains("https://example.com/files/[REDACTED]/report"))
+        XCTAssertTrue(output.contains("https://example.com/files/[REDACTED]/info"))
+        XCTAssertTrue(output.contains("https://example.com/normal/path/static/report.pdf"))
+        XCTAssertEqual(DiagnosticsService.redact(output), output, "Redaction should be idempotent")
+    }
+
+    func testMakeReportRedactsCoreLogAndExportWritesOwnerOnlyFile() throws {
+        let home = try makeTemporaryDirectory("diag-core-home")
+        defer { try? fileManager.removeItem(at: home) }
+        let paths = AppPaths(home: home, isDevelopment: true)
+        try paths.ensureDirectories()
+        try """
+        2026-01-01 [INFO] core-normal-line
+        2026-01-01 [WARN] fetch https://example.com/api?token=core-secret
+        2026-01-01 [INFO] Authorization: Bearer core-bearer
+        """.write(to: paths.coreLogFile, atomically: true, encoding: .utf8)
+
+        let desktop = try makeTemporaryDirectory("diag-core-desktop")
+        defer { try? fileManager.removeItem(at: desktop) }
+        let service = DiagnosticsService(paths: paths, desktopDirectory: desktop)
+        let report = service.makeReport(
+            coreVersion: nil,
+            corePath: nil,
+            coreState: "stopped",
+            profileCount: 0,
+            runningMode: "Rule"
+        )
+        XCTAssertTrue(report.contains("Recent Core Log"))
+        XCTAssertTrue(report.contains("core-normal-line"))
+        XCTAssertFalse(report.contains("core-secret"))
+        XCTAssertFalse(report.contains("core-bearer"))
+
+        let exported = try service.exportReport("secret: exported-secret\nkeep me\n")
+        defer { try? fileManager.removeItem(at: exported) }
+        let contents = try String(contentsOf: exported, encoding: .utf8)
+        XCTAssertFalse(contents.contains("exported-secret"))
+        XCTAssertTrue(contents.contains("keep me"))
+        let attributes = try fileManager.attributesOfItem(atPath: exported.path)
+        XCTAssertEqual((attributes[.posixPermissions] as? NSNumber)?.intValue, 0o600)
     }
 
     func testMakeReportContainsKeyFieldsAndRedactsLogs() throws {

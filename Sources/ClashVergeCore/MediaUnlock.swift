@@ -37,7 +37,8 @@ public struct UnlockResult: Equatable, Sendable {
 public final class MediaUnlockService: @unchecked Sendable {
     public static let shared = MediaUnlockService()
 
-    public static let browserUserAgent = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleBrowser/1.0"
+    public static let browserUserAgent = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36"
+    public static let bahamutUserAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36"
 
     public static let builtInProviders: [UnlockProvider] = [
         UnlockProvider(id: "netflix", name: "Netflix", systemImage: "play.rectangle.fill"),
@@ -49,46 +50,70 @@ public final class MediaUnlockService: @unchecked Sendable {
         UnlockProvider(id: "spotify", name: "Spotify", systemImage: "music.note"),
         UnlockProvider(id: "tiktok", name: "TikTok", systemImage: "music.note.list"),
         UnlockProvider(id: "bilibili", name: "Bilibili", systemImage: "tv"),
+        UnlockProvider(id: "bilibili_hk_mc_tw", name: "Bilibili HK/MC/TW", systemImage: "tv"),
         UnlockProvider(id: "bahamut", name: "Bahamut Anime", systemImage: "tv.fill"),
         UnlockProvider(id: "prime_video", name: "Prime Video", systemImage: "shippingbox.fill"),
         UnlockProvider(id: "muse", name: "Muse AI", systemImage: "wand.and.stars"),
     ]
 
+    public static let defaultProviderTimeout: TimeInterval = 15
     private static let requestTimeout: TimeInterval = 8
+    private static let maxConcurrentChecks = 4
+    fileprivate static let maxRedirects = 5
+    private static let defaultMaxBodyBytes = 4 * 1024 * 1024
+    private static let traceMaxBodyBytes = 64 * 1024
+    private static let jsonMaxBodyBytes = 512 * 1024
+
     private static let disneyAuthHeader = "Bearer ZGlzbmV5JmJyb3dzZXImMS4wLjA.Cu56AgSfBTDag5NiRA81oLHkDZfu5L3CKadnefEAY84"
     private static let claudeBlockedCodes: Set<String> = ["AF", "BY", "CN", "CU", "HK", "IR", "KP", "MO", "RU", "SY"]
     private static let geminiBlockedCodes: Set<String> = ["CHN", "RUS", "BLR", "CUB", "IRN", "PRK", "SYR"]
     private static let museAntiBotMarkers = ["Sorry, something went wrong", "static.facebook.com/images/logos"]
 
     private let session: URLSession
+    private let ownsSession: Bool
+    private let providerTimeout: TimeInterval
 
-    public init(session: URLSession? = nil, localProxy: (host: String, port: Int)? = nil) {
+    public init(
+        session: URLSession? = nil,
+        localProxy: (host: String, port: Int)? = nil,
+        providerTimeout: TimeInterval = MediaUnlockService.defaultProviderTimeout
+    ) {
+        self.providerTimeout = providerTimeout
         if let session {
             self.session = session
+            self.ownsSession = false
         } else {
             self.session = Self.makeSession(localProxy: localProxy)
+            self.ownsSession = true
+        }
+    }
+
+    deinit {
+        if ownsSession {
+            session.invalidateAndCancel()
         }
     }
 
     private static func makeSession(localProxy: (host: String, port: Int)?) -> URLSession {
         let configuration = URLSessionConfiguration.ephemeral
         configuration.timeoutIntervalForRequest = requestTimeout
-        configuration.timeoutIntervalForResource = 24
+        configuration.timeoutIntervalForResource = defaultProviderTimeout + 1
         configuration.waitsForConnectivity = false
         configuration.requestCachePolicy = .reloadIgnoringLocalAndRemoteCacheData
         configuration.httpShouldSetCookies = false
         configuration.httpCookieAcceptPolicy = .never
-        if let localProxy {
-            let proxy: [AnyHashable: Any] = [
-                "HTTPEnable": 1,
-                "HTTPProxy": localProxy.host,
-                "HTTPPort": localProxy.port,
-                "HTTPSEnable": 1,
-                "HTTPSProxy": localProxy.host,
-                "HTTPSPort": localProxy.port,
-            ]
-            configuration.connectionProxyDictionary = proxy
-        }
+        // Never send unlock probes directly from the user's address. When the core is not
+        // running, aim at the local mixed port so probes fail closed instead of leaking.
+        let proxyTarget = localProxy ?? (host: "127.0.0.1", port: ClashDefaults.mixedPort)
+        let proxy: [AnyHashable: Any] = [
+            "HTTPEnable": 1,
+            "HTTPProxy": proxyTarget.host,
+            "HTTPPort": proxyTarget.port,
+            "HTTPSEnable": 1,
+            "HTTPSProxy": proxyTarget.host,
+            "HTTPSPort": proxyTarget.port,
+        ]
+        configuration.connectionProxyDictionary = proxy
         return URLSession(configuration: configuration)
     }
 
@@ -96,46 +121,61 @@ public final class MediaUnlockService: @unchecked Sendable {
 
     public func test(providerID: String, sessionOverride: URLSession? = nil) async -> UnlockResult {
         let activeSession = sessionOverride ?? session
+        let context = ProbeContext(
+            session: activeSession,
+            deadline: Date().addingTimeInterval(max(0.05, providerTimeout))
+        )
         switch providerID {
         case "netflix":
-            return await checkNetflix(session: activeSession)
+            return await checkNetflix(context: context)
         case "youtube":
-            return await checkYouTube(session: activeSession)
+            return await checkYouTube(context: context)
         case "disney_plus":
-            return await checkDisneyPlus(session: activeSession)
+            return await checkDisneyPlus(context: context)
         case "chatgpt":
-            return await checkChatGPT(session: activeSession)
+            return await checkChatGPT(context: context)
         case "claude":
-            return await checkClaude(session: activeSession)
+            return await checkClaude(context: context)
         case "gemini":
-            return await checkGemini(session: activeSession)
+            return await checkGemini(context: context)
         case "spotify":
-            return await checkSpotify(session: activeSession)
+            return await checkSpotify(context: context)
         case "tiktok":
-            return await checkTikTok(session: activeSession)
+            return await checkTikTok(context: context)
         case "bilibili":
-            return await checkBilibili(session: activeSession)
+            return await checkBilibiliMainland(context: context)
+        case "bilibili_hk_mc_tw":
+            return await checkBilibiliHkMcTw(context: context)
         case "bahamut":
-            return await checkBahamut(session: activeSession)
+            return await checkBahamut(context: context)
         case "prime_video":
-            return await checkPrimeVideo(session: activeSession)
+            return await checkPrimeVideo(context: context)
         case "muse":
-            return await checkMuse(session: activeSession)
+            return await checkMuse(context: context)
         default:
             return UnlockResult(providerID: providerID, status: .failed, detail: "Unknown provider: \(providerID)")
         }
     }
 
-    /// Runs every built-in check concurrently and returns results in `builtInProviders` order.
+    /// Runs every built-in check with at most four providers in flight and returns results in `builtInProviders` order.
     public func testAll() async -> [UnlockResult] {
         let providers = Self.builtInProviders
         let byID = await withTaskGroup(of: UnlockResult.self, returning: [String: UnlockResult].self) { group in
-            for provider in providers {
+            var nextIndex = 0
+            let initial = min(Self.maxConcurrentChecks, providers.count)
+            for _ in 0..<initial {
+                let provider = providers[nextIndex]
+                nextIndex += 1
                 group.addTask { await self.test(providerID: provider.id) }
             }
             var results: [String: UnlockResult] = [:]
-            for await result in group {
+            while let result = await group.next() {
                 results[result.providerID] = result
+                if nextIndex < providers.count {
+                    let provider = providers[nextIndex]
+                    nextIndex += 1
+                    group.addTask { await self.test(providerID: provider.id) }
+                }
             }
             return results
         }
@@ -153,7 +193,7 @@ public final class MediaUnlockService: @unchecked Sendable {
             return UnlockResult(providerID: "custom", status: .failed, detail: "Invalid URL")
         }
 
-        switch await send(trimmed, session: session) {
+        switch await send(trimmed, session: session, wantsBody: false) {
         case .failure(let message):
             return UnlockResult(providerID: "custom", status: .failedNetwork, detail: message)
         case .success(let reply):
@@ -166,9 +206,15 @@ public final class MediaUnlockService: @unchecked Sendable {
 
     // MARK: - Netflix
 
-    private func checkNetflix(session: URLSession) async -> UnlockResult {
+    private func checkNetflix(context: ProbeContext) async -> UnlockResult {
         let fastURL = "https://api.fast.com/netflix/speedtest/v2?https=true&token=YXNkZmFzZGxmbnNkYWZoYXNkZmhrYWxm&urlCount=5"
-        if case .success(let reply) = await send(fastURL, headers: ["Accept": "application/json"], session: session) {
+        if case .success(let reply) = await send(
+            fastURL,
+            headers: ["Accept": "application/json"],
+            session: context.session,
+            deadline: context.deadline,
+            maxBodyBytes: 128 * 1024
+        ) {
             if reply.status == 403 {
                 return makeResult("netflix", .no, "IP banned by Netflix (Fast.com)")
             }
@@ -178,8 +224,18 @@ public final class MediaUnlockService: @unchecked Sendable {
             }
         }
 
-        async let firstTitle = send("https://www.netflix.com/title/81280792", session: session)
-        async let secondTitle = send("https://www.netflix.com/title/70143836", session: session)
+        async let firstTitle = send(
+            "https://www.netflix.com/title/81280792",
+            session: context.session,
+            deadline: context.deadline,
+            wantsBody: false
+        )
+        async let secondTitle = send(
+            "https://www.netflix.com/title/70143836",
+            session: context.session,
+            deadline: context.deadline,
+            wantsBody: false
+        )
         let (first, second) = await (firstTitle, secondTitle)
 
         let firstStatus = Self.statusCode(from: first)
@@ -198,7 +254,12 @@ public final class MediaUnlockService: @unchecked Sendable {
             return makeResult("netflix", .no, "Netflix is not available in this region")
         case .yes:
             var region: String?
-            if case .success(let reply) = await send("https://www.netflix.com/title/80018499", session: session) {
+            if case .success(let reply) = await send(
+                "https://www.netflix.com/title/80018499",
+                session: context.session,
+                deadline: context.deadline,
+                wantsBody: false
+            ) {
                 region = Self.netflixRegion(from: reply.url)
             }
             if let region {
@@ -248,11 +309,12 @@ public final class MediaUnlockService: @unchecked Sendable {
 
     // MARK: - YouTube
 
-    private func checkYouTube(session: URLSession) async -> UnlockResult {
+    private func checkYouTube(context: ProbeContext) async -> UnlockResult {
         let outcome = await send(
             "https://www.youtube.com/premium?hl=en",
             headers: ["Accept-Language": "en-US,en;q=0.9"],
-            session: session
+            session: context.session,
+            deadline: context.deadline
         )
         switch outcome {
         case .failure(let message):
@@ -304,7 +366,7 @@ public final class MediaUnlockService: @unchecked Sendable {
 
     // MARK: - Disney+
 
-    private func checkDisneyPlus(session: URLSession) async -> UnlockResult {
+    private func checkDisneyPlus(context: ProbeContext) async -> UnlockResult {
         let auth = Self.disneyAuthHeader
 
         // 1. Device assertion
@@ -322,7 +384,9 @@ public final class MediaUnlockService: @unchecked Sendable {
             method: "POST",
             headers: ["Authorization": auth, "Content-Type": "application/json"],
             body: deviceBody,
-            session: session
+            session: context.session,
+            deadline: context.deadline,
+            maxBodyBytes: Self.jsonMaxBodyBytes
         )
         let assertion: String
         switch deviceOutcome {
@@ -356,7 +420,9 @@ public final class MediaUnlockService: @unchecked Sendable {
             method: "POST",
             headers: ["Authorization": auth, "Content-Type": "application/x-www-form-urlencoded"],
             body: form.data(using: .utf8),
-            session: session
+            session: context.session,
+            deadline: context.deadline,
+            maxBodyBytes: Self.jsonMaxBodyBytes
         )
         let refreshToken: String
         switch tokenOutcome {
@@ -388,7 +454,9 @@ public final class MediaUnlockService: @unchecked Sendable {
             method: "POST",
             headers: ["Authorization": auth, "Content-Type": "application/json"],
             body: graphBody,
-            session: session
+            session: context.session,
+            deadline: context.deadline,
+            maxBodyBytes: Self.defaultMaxBodyBytes
         )
 
         switch graphOutcome {
@@ -398,14 +466,14 @@ public final class MediaUnlockService: @unchecked Sendable {
             guard (200..<300).contains(reply.status),
                   let json = try? JSONSerialization.jsonObject(with: reply.data)
             else {
-                if let region = await disneyLandingRegion(session: session) {
+                if let region = await disneyLandingRegion(context: context) {
                     return makeResult("disney_plus", .yes, Self.detail("Available (from main page)", region: region))
                 }
                 return makeResult("disney_plus", .failed, "Disney+ GraphQL failed (HTTP \(reply.status))")
             }
 
             guard let region = Self.findJSONString(json, key: "countryCode"), !region.isEmpty else {
-                if let landingRegion = await disneyLandingRegion(session: session) {
+                if let landingRegion = await disneyLandingRegion(context: context) {
                     return makeResult("disney_plus", .yes, Self.detail("Available (from main page)", region: landingRegion))
                 }
                 return makeResult("disney_plus", .no, "Disney+ is not available in this region")
@@ -415,7 +483,7 @@ public final class MediaUnlockService: @unchecked Sendable {
             if regionCode == "JP" {
                 return makeResult("disney_plus", .yes, Self.detail("Available", region: regionCode))
             }
-            if await disneyLooksUnavailable(session: session) {
+            if await disneyLooksUnavailable(context: context) {
                 return makeResult("disney_plus", .noDisney, Self.detail("Disney+ is unavailable here", region: regionCode))
             }
             switch Self.findJSONBool(json, key: "inSupportedLocation") {
@@ -429,8 +497,13 @@ public final class MediaUnlockService: @unchecked Sendable {
         }
     }
 
-    private func disneyLooksUnavailable(session: URLSession) async -> Bool {
-        guard case .success(let reply) = await send("https://disneyplus.com", session: session),
+    private func disneyLooksUnavailable(context: ProbeContext) async -> Bool {
+        guard case .success(let reply) = await send(
+            "https://disneyplus.com",
+            session: context.session,
+            deadline: context.deadline,
+            wantsBody: false
+        ),
               let url = reply.url?.absoluteString.lowercased()
         else {
             return false
@@ -438,8 +511,12 @@ public final class MediaUnlockService: @unchecked Sendable {
         return url.contains("preview") || url.contains("unavailable")
     }
 
-    private func disneyLandingRegion(session: URLSession) async -> String? {
-        guard case .success(let reply) = await send("https://www.disneyplus.com/", session: session) else {
+    private func disneyLandingRegion(context: ProbeContext) async -> String? {
+        guard case .success(let reply) = await send(
+            "https://www.disneyplus.com/",
+            session: context.session,
+            deadline: context.deadline
+        ) else {
             return nil
         }
         return Self.extractQuotedField(reply.body, key: "region")
@@ -447,13 +524,23 @@ public final class MediaUnlockService: @unchecked Sendable {
 
     // MARK: - ChatGPT
 
-    private func checkChatGPT(session: URLSession) async -> UnlockResult {
+    private func checkChatGPT(context: ProbeContext) async -> UnlockResult {
         var region: String?
-        if case .success(let trace) = await send("https://chat.openai.com/cdn-cgi/trace", session: session) {
+        if case .success(let trace) = await send(
+            "https://chat.openai.com/cdn-cgi/trace",
+            session: context.session,
+            deadline: context.deadline,
+            maxBodyBytes: Self.traceMaxBodyBytes
+        ) {
             region = Self.parseTraceLocation(trace.body)
         }
 
-        switch await send("https://api.openai.com/compliance/cookie_requirements", session: session) {
+        switch await send(
+            "https://api.openai.com/compliance/cookie_requirements",
+            session: context.session,
+            deadline: context.deadline,
+            maxBodyBytes: Self.traceMaxBodyBytes
+        ) {
         case .failure(let message):
             return makeResult("chatgpt", .failedNetwork, message)
         case .success(let reply):
@@ -472,8 +559,13 @@ public final class MediaUnlockService: @unchecked Sendable {
 
     // MARK: - Claude
 
-    private func checkClaude(session: URLSession) async -> UnlockResult {
-        switch await send("https://claude.ai/cdn-cgi/trace", session: session) {
+    private func checkClaude(context: ProbeContext) async -> UnlockResult {
+        switch await send(
+            "https://claude.ai/cdn-cgi/trace",
+            session: context.session,
+            deadline: context.deadline,
+            maxBodyBytes: Self.traceMaxBodyBytes
+        ) {
         case .failure(let message):
             return makeResult("claude", .failedNetwork, message)
         case .success(let reply):
@@ -491,8 +583,13 @@ public final class MediaUnlockService: @unchecked Sendable {
 
     // MARK: - Gemini
 
-    private func checkGemini(session: URLSession) async -> UnlockResult {
-        let outcome = await send("https://gemini.google.com", headers: ["Accept-Language": "en-US,en;q=0.9"], session: session)
+    private func checkGemini(context: ProbeContext) async -> UnlockResult {
+        let outcome = await send(
+            "https://gemini.google.com",
+            headers: ["Accept-Language": "en-US,en;q=0.9"],
+            session: context.session,
+            deadline: context.deadline
+        )
         switch outcome {
         case .failure(let message):
             return makeResult("gemini", .failedNetwork, message)
@@ -525,10 +622,12 @@ public final class MediaUnlockService: @unchecked Sendable {
 
     // MARK: - Spotify
 
-    private func checkSpotify(session: URLSession) async -> UnlockResult {
+    private func checkSpotify(context: ProbeContext) async -> UnlockResult {
         let outcome = await send(
             "https://www.spotify.com/api/content/v1/country-selector?platform=web&format=json",
-            session: session
+            session: context.session,
+            deadline: context.deadline,
+            maxBodyBytes: Self.jsonMaxBodyBytes
         )
         switch outcome {
         case .failure(let message):
@@ -570,33 +669,55 @@ public final class MediaUnlockService: @unchecked Sendable {
 
     // MARK: - TikTok
 
-    private func checkTikTok(session: URLSession) async -> UnlockResult {
-        var (status, region, reachedNetwork) = await tiktokProbe("https://www.tiktok.com/cdn-cgi/trace", session: session)
-        if !reachedNetwork {
-            return makeResult("tiktok", .failedNetwork, "Unable to reach TikTok")
+    private func checkTikTok(context: ProbeContext) async -> UnlockResult {
+        let trace = await tiktokProbe("https://www.tiktok.com/cdn-cgi/trace", isTrace: true, context: context)
+        if trace.reachedNetwork, trace.status == .yes, trace.region != nil {
+            return makeResult("tiktok", .yes, Self.detail("Available", region: trace.region))
         }
-        if region == nil || status == .failed {
-            let fallback = await tiktokProbe("https://www.tiktok.com/", session: session)
-            if status != .no { status = fallback.status }
-            region = region ?? fallback.region
+        if trace.reachedNetwork, trace.status == .no {
+            let fallback = await tiktokProbe("https://www.tiktok.com/", isTrace: false, context: context)
+            let region = trace.region ?? fallback.region
+            return makeResult("tiktok", .no, Self.detail("Not available in your region", region: region))
         }
-        let message: String
-        switch status {
-        case .yes: message = "Available"
-        case .no: message = "Not available in your region"
-        case .failedNetwork: message = "Unable to reach TikTok"
-        default: message = "Unexpected TikTok response"
+
+        let fallback = await tiktokProbe("https://www.tiktok.com/", isTrace: false, context: context)
+        if fallback.reachedNetwork {
+            let status = fallback.status == .failed && trace.reachedNetwork ? trace.status : fallback.status
+            let region = trace.region ?? fallback.region
+            let message: String
+            switch status {
+            case .yes: message = "Available"
+            case .no: message = "Not available in your region"
+            case .failedNetwork: message = "Unable to reach TikTok"
+            default: message = "Unexpected TikTok response"
+            }
+            return makeResult("tiktok", status, Self.detail(message, region: region))
         }
-        return makeResult("tiktok", status, Self.detail(message, region: region))
+        if trace.reachedNetwork {
+            let region = trace.region
+            let message = trace.status == .failed ? "Unexpected TikTok response" : "Available"
+            return makeResult("tiktok", trace.status == .failed ? .failed : trace.status, Self.detail(message, region: region))
+        }
+        return makeResult("tiktok", .failedNetwork, "Unable to reach TikTok")
     }
 
-    private func tiktokProbe(_ urlString: String, session: URLSession) async -> (status: UnlockStatus, region: String?, reachedNetwork: Bool) {
-        switch await send(urlString, session: session) {
+    private func tiktokProbe(
+        _ urlString: String,
+        isTrace: Bool,
+        context: ProbeContext
+    ) async -> (status: UnlockStatus, region: String?, reachedNetwork: Bool) {
+        switch await send(
+            urlString,
+            session: context.session,
+            deadline: context.deadline,
+            maxBodyBytes: isTrace ? Self.traceMaxBodyBytes : 1_048_576
+        ) {
         case .failure:
             return (.failedNetwork, nil, false)
         case .success(let reply):
             let verdict = Self.tiktokVerdict(status: reply.status, body: reply.body)
-            return (verdict.status, verdict.region, true)
+            let region = (isTrace ? Self.parseTraceLocation(reply.body) : nil) ?? verdict.region
+            return (verdict.status, region, true)
         }
     }
 
@@ -618,32 +739,70 @@ public final class MediaUnlockService: @unchecked Sendable {
 
     // MARK: - Bilibili
 
-    private func checkBilibili(session: URLSession) async -> UnlockResult {
-        let url = "https://api.bilibili.com/pgc/player/web/playurl?avid=82846771&qn=0&type=&otype=json&ep_id=307247&fourk=1&fnver=0&fnval=16&module=bangumi"
-        switch await send(url, headers: ["Referer": "https://www.bilibili.com/"], session: session) {
+    private static let bilibiliMainlandURL = "https://api.bilibili.com/pgc/player/web/playurl?avid=82846771&qn=0&type=&otype=json&ep_id=307247&fourk=1&fnver=0&fnval=16&module=bangumi"
+    private static let bilibiliHkMcTwURL = "https://api.bilibili.com/pgc/player/web/playurl?avid=18281381&cid=29892777&qn=0&type=&otype=json&ep_id=183799&fourk=1&fnver=0&fnval=16&module=bangumi"
+
+    private func checkBilibiliMainland(context: ProbeContext) async -> UnlockResult {
+        await checkBilibili(
+            providerID: "bilibili",
+            url: Self.bilibiliMainlandURL,
+            availableDetail: "Available in mainland China",
+            context: context
+        )
+    }
+
+    private func checkBilibiliHkMcTw(context: ProbeContext) async -> UnlockResult {
+        await checkBilibili(
+            providerID: "bilibili_hk_mc_tw",
+            url: Self.bilibiliHkMcTwURL,
+            availableDetail: "Available in Hong Kong/Macau/Taiwan",
+            context: context
+        )
+    }
+
+    private func checkBilibili(
+        providerID: String,
+        url: String,
+        availableDetail: String,
+        context: ProbeContext
+    ) async -> UnlockResult {
+        switch await send(
+            url,
+            headers: ["Referer": "https://www.bilibili.com/"],
+            session: context.session,
+            deadline: context.deadline,
+            maxBodyBytes: 128 * 1024
+        ) {
         case .failure(let message):
-            return makeResult("bilibili", .failedNetwork, message)
+            return makeResult(providerID, .failedNetwork, message)
         case .success(let reply):
             guard let object = try? JSONSerialization.jsonObject(with: reply.data) as? [String: Any],
                   let code = (object["code"] as? NSNumber)?.intValue
             else {
-                return makeResult("bilibili", .failed, "Invalid Bilibili response (HTTP \(reply.status))")
+                return makeResult(providerID, .failed, "Invalid Bilibili response (HTTP \(reply.status))")
             }
             switch code {
             case 0:
-                return makeResult("bilibili", .yes, "Available in mainland China")
+                return makeResult(providerID, .yes, availableDetail)
             case -10403:
-                return makeResult("bilibili", .no, "Region restricted (code -10403)")
+                return makeResult(providerID, .no, "Region restricted (code -10403)")
             default:
-                return makeResult("bilibili", .failed, "Bilibili API code \(code)")
+                return makeResult(providerID, .failed, "Bilibili API code \(code)")
             }
         }
     }
 
     // MARK: - Bahamut
 
-    private func checkBahamut(session: URLSession) async -> UnlockResult {
-        switch await send("https://ani.gamer.com.tw/ajax/getdeviceid.php", session: session) {
+    private func checkBahamut(context: ProbeContext) async -> UnlockResult {
+        let headers = ["User-Agent": Self.bahamutUserAgent]
+        switch await send(
+            "https://ani.gamer.com.tw/ajax/getdeviceid.php",
+            headers: headers,
+            session: context.session,
+            deadline: context.deadline,
+            maxBodyBytes: Self.traceMaxBodyBytes
+        ) {
         case .failure(let message):
             return makeResult("bahamut", .failedNetwork, message)
         case .success(let reply):
@@ -652,7 +811,13 @@ public final class MediaUnlockService: @unchecked Sendable {
             }
             let encoded = Self.formEncode(deviceID)
             let tokenURL = "https://ani.gamer.com.tw/ajax/token.php?adID=89422&sn=37783&device=\(encoded)"
-            switch await send(tokenURL, session: session) {
+            switch await send(
+                tokenURL,
+                headers: headers,
+                session: context.session,
+                deadline: context.deadline,
+                maxBodyBytes: Self.traceMaxBodyBytes
+            ) {
             case .failure(let message):
                 return makeResult("bahamut", .failedNetwork, message)
             case .success(let tokenReply):
@@ -660,7 +825,13 @@ public final class MediaUnlockService: @unchecked Sendable {
                     return makeResult("bahamut", .no, "Region restricted")
                 }
                 var region: String?
-                if case .success(let page) = await send("https://ani.gamer.com.tw/", session: session),
+                if case .success(let page) = await send(
+                    "https://ani.gamer.com.tw/",
+                    headers: headers,
+                    session: context.session,
+                    deadline: context.deadline,
+                    maxBodyBytes: 1_048_576
+                ),
                    let range = page.body.range(of: "data-geo=\"") {
                     let rest = page.body[range.upperBound...]
                     if let end = rest.firstIndex(of: "\"") {
@@ -675,11 +846,12 @@ public final class MediaUnlockService: @unchecked Sendable {
 
     // MARK: - Prime Video
 
-    private func checkPrimeVideo(session: URLSession) async -> UnlockResult {
+    private func checkPrimeVideo(context: ProbeContext) async -> UnlockResult {
         let outcome = await send(
             "https://www.primevideo.com",
             headers: ["Accept-Language": "en-US,en;q=0.9"],
-            session: session
+            session: context.session,
+            deadline: context.deadline
         )
         switch outcome {
         case .failure(let message):
@@ -697,8 +869,8 @@ public final class MediaUnlockService: @unchecked Sendable {
 
     // MARK: - Muse AI
 
-    private func checkMuse(session: URLSession) async -> UnlockResult {
-        switch await send("https://muse.ai", session: session) {
+    private func checkMuse(context: ProbeContext) async -> UnlockResult {
+        switch await send("https://muse.ai", session: context.session, deadline: context.deadline) {
         case .failure(let message):
             return makeResult("muse", .failedNetwork, message)
         case .success(let reply):
@@ -720,16 +892,9 @@ public final class MediaUnlockService: @unchecked Sendable {
 
     // MARK: - Shared helpers
 
-    private struct MediaHTTPReply {
-        let status: Int
-        let body: String
-        let data: Data
-        let url: URL?
-    }
-
-    private enum MediaHTTPOutcome {
-        case success(MediaHTTPReply)
-        case failure(String)
+    private struct ProbeContext: @unchecked Sendable {
+        let session: URLSession
+        let deadline: Date
     }
 
     private func send(
@@ -737,12 +902,20 @@ public final class MediaUnlockService: @unchecked Sendable {
         method: String = "GET",
         headers: [String: String] = [:],
         body: Data? = nil,
-        session: URLSession
+        session: URLSession,
+        deadline: Date? = nil,
+        wantsBody: Bool = true,
+        maxBodyBytes: Int = MediaUnlockService.defaultMaxBodyBytes
     ) async -> MediaHTTPOutcome {
         guard let url = URL(string: urlString) else {
             return .failure("Invalid URL")
         }
-        var request = URLRequest(url: url, timeoutInterval: Self.requestTimeout)
+        let effectiveDeadline = deadline ?? Date().addingTimeInterval(max(0.05, providerTimeout))
+        let remaining = effectiveDeadline.timeIntervalSinceNow
+        guard remaining > 0.05 else {
+            return .failure("Request timed out")
+        }
+        var request = URLRequest(url: url, timeoutInterval: min(Self.requestTimeout, max(0.1, remaining)))
         request.httpMethod = method
         request.httpBody = body
         request.setValue(Self.browserUserAgent, forHTTPHeaderField: "User-Agent")
@@ -750,17 +923,21 @@ public final class MediaUnlockService: @unchecked Sendable {
         for (key, value) in headers {
             request.setValue(value, forHTTPHeaderField: key)
         }
-        do {
-            let (data, response) = try await session.data(for: request)
-            guard let http = response as? HTTPURLResponse else {
-                return .failure("Invalid server response")
+        let loader = MediaHTTPStreamLoader(
+            session: session,
+            request: request,
+            wantsBody: wantsBody,
+            maxBodyBytes: maxBodyBytes,
+            deadline: effectiveDeadline
+        )
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                loader.start { outcome in
+                    continuation.resume(returning: outcome)
+                }
             }
-            let text = String(data: data, encoding: .utf8)
-                ?? String(data: data, encoding: .isoLatin1)
-                ?? ""
-            return .success(MediaHTTPReply(status: http.statusCode, body: text, data: data, url: http.url))
-        } catch {
-            return .failure(error.localizedDescription)
+        } onCancel: {
+            loader.cancel()
         }
     }
 
@@ -809,22 +986,60 @@ public final class MediaUnlockService: @unchecked Sendable {
         return nil
     }
 
+    private static let alpha3ToAlpha2: [String: String] = [
+        "AFG": "AF", "ALA": "AX", "ALB": "AL", "DZA": "DZ", "ASM": "AS", "AND": "AD", "AGO": "AO", "AIA": "AI",
+        "ATA": "AQ", "ATG": "AG", "ARG": "AR", "ARM": "AM", "ABW": "AW", "AUS": "AU", "AUT": "AT", "AZE": "AZ",
+        "BHS": "BS", "BHR": "BH", "BGD": "BD", "BRB": "BB", "BLR": "BY", "BEL": "BE", "BLZ": "BZ", "BEN": "BJ",
+        "BMU": "BM", "BTN": "BT", "BOL": "BO", "BES": "BQ", "BIH": "BA", "BWA": "BW", "BVT": "BV", "BRA": "BR",
+        "IOT": "IO", "BRN": "BN", "BGR": "BG", "BFA": "BF", "BDI": "BI", "CPV": "CV", "KHM": "KH", "CMR": "CM",
+        "CAN": "CA", "CYM": "KY", "CAF": "CF", "TCD": "TD", "CHL": "CL", "CHN": "CN", "CXR": "CX", "CCK": "CC",
+        "COL": "CO", "COM": "KM", "COG": "CG", "COD": "CD", "COK": "CK", "CRI": "CR", "CIV": "CI", "HRV": "HR",
+        "CUB": "CU", "CUW": "CW", "CYP": "CY", "CZE": "CZ", "DNK": "DK", "DJI": "DJ", "DMA": "DM", "DOM": "DO",
+        "ECU": "EC", "EGY": "EG", "SLV": "SV", "GNQ": "GQ", "ERI": "ER", "EST": "EE", "SWZ": "SZ", "ETH": "ET",
+        "FLK": "FK", "FRO": "FO", "FJI": "FJ", "FIN": "FI", "FRA": "FR", "GUF": "GF", "PYF": "PF", "ATF": "TF",
+        "GAB": "GA", "GMB": "GM", "GEO": "GE", "DEU": "DE", "GHA": "GH", "GIB": "GI", "GRC": "GR", "GRL": "GL",
+        "GRD": "GD", "GLP": "GP", "GUM": "GU", "GTM": "GT", "GGY": "GG", "GIN": "GN", "GNB": "GW", "GUY": "GY",
+        "HTI": "HT", "HMD": "HM", "VAT": "VA", "HND": "HN", "HKG": "HK", "HUN": "HU", "ISL": "IS", "IND": "IN",
+        "IDN": "ID", "IRN": "IR", "IRQ": "IQ", "IRL": "IE", "IMN": "IM", "ISR": "IL", "ITA": "IT", "JAM": "JM",
+        "JPN": "JP", "JEY": "JE", "JOR": "JO", "KAZ": "KZ", "KEN": "KE", "KIR": "KI", "PRK": "KP", "KOR": "KR",
+        "KWT": "KW", "KGZ": "KG", "LAO": "LA", "LVA": "LV", "LBN": "LB", "LSO": "LS", "LBR": "LR", "LBY": "LY",
+        "LIE": "LI", "LTU": "LT", "LUX": "LU", "MAC": "MO", "MDG": "MG", "MWI": "MW", "MYS": "MY", "MDV": "MV",
+        "MLI": "ML", "MLT": "MT", "MHL": "MH", "MTQ": "MQ", "MRT": "MR", "MUS": "MU", "MYT": "YT", "MEX": "MX",
+        "FSM": "FM", "MDA": "MD", "MCO": "MC", "MNG": "MN", "MNE": "ME", "MSR": "MS", "MAR": "MA", "MOZ": "MZ",
+        "MMR": "MM", "NAM": "NA", "NRU": "NR", "NPL": "NP", "NLD": "NL", "NCL": "NC", "NZL": "NZ", "NIC": "NI",
+        "NER": "NE", "NGA": "NG", "NIU": "NU", "NFK": "NF", "MKD": "MK", "MNP": "MP", "NOR": "NO", "OMN": "OM",
+        "PAK": "PK", "PLW": "PW", "PSE": "PS", "PAN": "PA", "PNG": "PG", "PRY": "PY", "PER": "PE", "PHL": "PH",
+        "PCN": "PN", "POL": "PL", "PRT": "PT", "PRI": "PR", "QAT": "QA", "REU": "RE", "ROU": "RO", "RUS": "RU",
+        "RWA": "RW", "BLM": "BL", "SHN": "SH", "KNA": "KN", "LCA": "LC", "MAF": "MF", "SPM": "PM", "VCT": "VC",
+        "WSM": "WS", "SMR": "SM", "STP": "ST", "SAU": "SA", "SEN": "SN", "SRB": "RS", "SYC": "SC", "SLE": "SL",
+        "SGP": "SG", "SXM": "SX", "SVK": "SK", "SVN": "SI", "SLB": "SB", "SOM": "SO", "ZAF": "ZA", "SGS": "GS",
+        "SSD": "SS", "ESP": "ES", "LKA": "LK", "SDN": "SD", "SUR": "SR", "SJM": "SJ", "SWE": "SE", "CHE": "CH",
+        "SYR": "SY", "TWN": "TW", "TJK": "TJ", "TZA": "TZ", "THA": "TH", "TLS": "TL", "TGO": "TG", "TKL": "TK",
+        "TON": "TO", "TTO": "TT", "TUN": "TN", "TUR": "TR", "TKM": "TM", "TCA": "TC", "TUV": "TV", "UGA": "UG",
+        "UKR": "UA", "ARE": "AE", "GBR": "GB", "USA": "US", "UMI": "UM", "URY": "UY", "UZB": "UZ", "VUT": "VU",
+        "VEN": "VE", "VNM": "VN", "VGB": "VG", "VIR": "VI", "WLF": "WF", "ESH": "EH", "YEM": "YE", "ZMB": "ZM",
+        "ZWE": "ZW",
+    ]
+
     public static func regionLabel(_ code: String) -> String {
         let upper = code.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
         guard !upper.isEmpty else { return "" }
-        if upper.count == 2, upper.allSatisfy({ $0.isASCII && $0.isLetter }) {
-            let base: UInt32 = 0x1F1E6
-            var scalars: [UnicodeScalar] = []
-            for scalar in upper.unicodeScalars {
-                if let regional = UnicodeScalar(base + scalar.value - 65) {
-                    scalars.append(regional)
-                }
-            }
-            if scalars.count == 2 {
-                return String(String.UnicodeScalarView(scalars)) + " " + upper
+        var alpha2: String?
+        if upper.count == 2, alpha3ToAlpha2.values.contains(upper) {
+            alpha2 = upper
+        } else if upper.count == 3, let mapped = alpha3ToAlpha2[upper] {
+            alpha2 = mapped
+        }
+        guard let alpha2 else { return upper }
+        let base: UInt32 = 0x1F1E6
+        var scalars: [UnicodeScalar] = []
+        for scalar in alpha2.unicodeScalars {
+            if let regional = UnicodeScalar(base + scalar.value - 65) {
+                scalars.append(regional)
             }
         }
-        return upper
+        guard scalars.count == 2 else { return upper }
+        return String(String.UnicodeScalarView(scalars)) + " " + upper
     }
 
     public static func findJSONString(_ value: Any, key: String) -> String? {
@@ -862,5 +1077,215 @@ public final class MediaUnlockService: @unchecked Sendable {
         }
         let label = regionLabel(region)
         return label.isEmpty ? text : "\(text) · \(label)"
+    }
+}
+
+// MARK: - Bounded streaming HTTP helper
+
+private struct MediaHTTPReply {
+    let status: Int
+    let body: String
+    let data: Data
+    let url: URL?
+}
+
+private enum MediaHTTPOutcome {
+    case success(MediaHTTPReply)
+    case failure(String)
+}
+
+private final class MediaHTTPStreamLoader: NSObject, URLSessionDataDelegate, @unchecked Sendable {
+    private let configuration: URLSessionConfiguration
+    private let request: URLRequest
+    private let wantsBody: Bool
+    private let maxBodyBytes: Int
+    private let deadline: Date
+    private let lock = NSLock()
+    private var finished = false
+    private var response: HTTPURLResponse?
+    private var body = Data()
+    private var redirectCount = 0
+    private var session: URLSession?
+    private var task: URLSessionDataTask?
+    private var completion: ((MediaHTTPOutcome) -> Void)?
+    private var timeoutWork: DispatchWorkItem?
+
+    init(session: URLSession, request: URLRequest, wantsBody: Bool, maxBodyBytes: Int, deadline: Date) {
+        self.configuration = session.configuration
+        self.request = request
+        self.wantsBody = wantsBody
+        self.maxBodyBytes = maxBodyBytes
+        self.deadline = deadline
+        super.init()
+    }
+
+    func start(completion: @escaping (MediaHTTPOutcome) -> Void) {
+        lock.lock()
+        if finished {
+            lock.unlock()
+            completion(.failure("Request cancelled"))
+            return
+        }
+        self.completion = completion
+        lock.unlock()
+
+        let remaining = max(0.05, deadline.timeIntervalSinceNow)
+        let session = URLSession(configuration: configuration, delegate: self, delegateQueue: nil)
+        let task = session.dataTask(with: request)
+
+        lock.lock()
+        if finished {
+            lock.unlock()
+            session.invalidateAndCancel()
+            return
+        }
+        self.session = session
+        self.task = task
+        let work = DispatchWorkItem { [weak self] in
+            self?.timeoutFired()
+        }
+        self.timeoutWork = work
+        lock.unlock()
+
+        DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + remaining, execute: work)
+        task.resume()
+    }
+
+    func cancel() {
+        finish(.failure("Request cancelled"), cancel: true)
+    }
+
+    private func timeoutFired() {
+        finish(.failure("Request timed out"), cancel: true)
+    }
+
+    private func finish(_ outcome: MediaHTTPOutcome, cancel: Bool) {
+        lock.lock()
+        if finished {
+            lock.unlock()
+            return
+        }
+        finished = true
+        let completion = self.completion
+        let session = self.session
+        let task = self.task
+        let work = self.timeoutWork
+        self.completion = nil
+        self.session = nil
+        self.task = nil
+        self.timeoutWork = nil
+        lock.unlock()
+
+        work?.cancel()
+        if cancel {
+            task?.cancel()
+        }
+        if let session {
+            DispatchQueue.global(qos: .utility).async {
+                if cancel {
+                    session.invalidateAndCancel()
+                } else {
+                    session.finishTasksAndInvalidate()
+                }
+            }
+        }
+        completion?(outcome)
+    }
+
+    func urlSession(
+        _ session: URLSession,
+        dataTask: URLSessionDataTask,
+        didReceive response: URLResponse,
+        completionHandler: @escaping (URLSession.ResponseDisposition) -> Void
+    ) {
+        guard let http = response as? HTTPURLResponse else {
+            finish(.failure("Invalid server response"), cancel: true)
+            completionHandler(.cancel)
+            return
+        }
+        lock.lock()
+        self.response = http
+        lock.unlock()
+        if !wantsBody {
+            finish(.success(MediaHTTPReply(status: http.statusCode, body: "", data: Data(), url: http.url)), cancel: true)
+            completionHandler(.cancel)
+            return
+        }
+        completionHandler(.allow)
+    }
+
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+        guard wantsBody else { return }
+        lock.lock()
+        if finished {
+            lock.unlock()
+            return
+        }
+        if body.count + data.count > maxBodyBytes {
+            lock.unlock()
+            finish(.failure("Response body exceeded the \(maxBodyBytes)-byte limit"), cancel: true)
+            return
+        }
+        body.append(data)
+        lock.unlock()
+    }
+
+    func urlSession(
+        _ session: URLSession,
+        task: URLSessionTask,
+        willPerformHTTPRedirection response: HTTPURLResponse,
+        newRequest request: URLRequest,
+        completionHandler: @escaping (URLRequest?) -> Void
+    ) {
+        lock.lock()
+        redirectCount += 1
+        let count = redirectCount
+        lock.unlock()
+        if count > MediaUnlockService.maxRedirects {
+            completionHandler(nil)
+            finish(.failure("Too many redirects"), cancel: true)
+            return
+        }
+        if response.url?.scheme?.lowercased() == "https", request.url?.scheme?.lowercased() == "http" {
+            completionHandler(nil)
+            finish(.failure("Refused insecure redirect"), cancel: true)
+            return
+        }
+        completionHandler(request)
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        lock.lock()
+        if finished {
+            lock.unlock()
+            return
+        }
+        let response = self.response
+        let body = self.body
+        lock.unlock()
+
+        if !wantsBody, let http = response {
+            finish(.success(MediaHTTPReply(status: http.statusCode, body: "", data: Data(), url: http.url)), cancel: false)
+            return
+        }
+        if let error {
+            let nsError = error as NSError
+            if nsError.domain == NSURLErrorDomain && nsError.code == NSURLErrorTimedOut {
+                finish(.failure("Request timed out"), cancel: false)
+            } else if nsError.domain == NSURLErrorDomain && nsError.code == NSURLErrorCancelled {
+                finish(.failure("Request cancelled"), cancel: false)
+            } else {
+                finish(.failure(error.localizedDescription), cancel: false)
+            }
+            return
+        }
+        guard let http = response else {
+            finish(.failure("Invalid server response"), cancel: false)
+            return
+        }
+        let text = String(data: body, encoding: .utf8)
+            ?? String(data: body, encoding: .isoLatin1)
+            ?? ""
+        finish(.success(MediaHTTPReply(status: http.statusCode, body: text, data: body, url: http.url)), cancel: false)
     }
 }

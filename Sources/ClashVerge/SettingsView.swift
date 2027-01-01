@@ -60,39 +60,40 @@ struct SettingsView: View {
 
     private var entries: [SettingsSearchEntry] {
         [
-            .init(titleKey: "settings.sections.system.fields.autoLaunch", category: .system, icon: "power", sheet: nil, keywords: "login launch start"),
-            .init(titleKey: "settings.sections.system.fields.silentStart", category: .system, icon: "bell.slash", sheet: nil, keywords: "silent background"),
-            .init(titleKey: "native.settings.system.tunSettings", category: .system, icon: "lock.shield", sheet: .tun, keywords: "tun mode toggle vpn virtual nic network extension transparent proxy dns hijack"),
-            .init(titleKey: "native.settings.system.proxySettings", category: .system, icon: "network", sheet: .systemProxy, keywords: "system proxy toggle host bypass"),
-            .init(titleKey: "settings.sections.clash.form.fields.allowLan", category: .clash, icon: "wifi", sheet: nil, keywords: "lan local network"),
-            .init(titleKey: "settings.sections.clash.form.fields.dnsOverwrite", category: .clash, icon: "globe", sheet: .dns, keywords: "dns fake-ip nameserver"),
+            .init(titleKey: "settings.sections.system.fields.autoLaunch", category: .system, icon: "power", sheet: nil, keywords: "login launch start 开机 启动 自启 開機 啟動 自動啟動 ログイン 起動"),
+            .init(titleKey: "settings.sections.system.fields.silentStart", category: .system, icon: "bell.slash", sheet: nil, keywords: "silent background 静默 隐藏 隱藏 サイレント バックグラウンド"),
+            .init(titleKey: "native.settings.system.tunSettings", category: .system, icon: "lock.shield", sheet: .tun, keywords: "tun mode toggle network extension transparent proxy 网络扩展 隧道 網路擴充 網路擴展 TUNモード ネットワーク拡張"),
+            .init(titleKey: "native.settings.system.proxySettings", category: .system, icon: "network", sheet: .systemProxy, keywords: "system proxy toggle host bypass 系统代理 系統代理 代理 システミックプロキシ システムプロキシ"),
+            .init(titleKey: "settings.sections.clash.form.fields.allowLan", category: .clash, icon: "wifi", sheet: nil, keywords: "lan local network 局域网 区域网 區域網路 ローカルネットワーク"),
+            .init(titleKey: "settings.sections.clash.form.fields.dnsOverwrite", category: .clash, icon: "globe", sheet: .dns, keywords: "dns fake-ip nameserver 覆写 覆盖 覆寫 DNS 上書き"),
             .init(titleKey: "settings.sections.clash.form.fields.ipv6", category: .clash, icon: "6.circle", sheet: nil, keywords: "ipv6"),
-            .init(titleKey: "settings.sections.clash.form.fields.unifiedDelay", category: .clash, icon: "timer", sheet: nil, keywords: "unified delay"),
-            .init(titleKey: "settings.sections.clash.form.fields.logLevel", category: .clash, icon: "text.alignleft", sheet: nil, keywords: "log level"),
-            .init(titleKey: "settings.sections.clash.form.fields.portConfig", category: .clash, icon: "number", sheet: .ports, keywords: "port mixed socks http redir"),
-            .init(titleKey: "native.settings.clash.external", category: .clash, icon: "server.rack", sheet: .external, keywords: "controller secret api external"),
-            .init(titleKey: "native.settings.clash.webUI", category: .clash, icon: "safari", sheet: .webUI, keywords: "web ui dashboard url"),
-            .init(titleKey: "settings.sections.clash.form.fields.clashCore", category: .clash, icon: "cpu", sheet: nil, keywords: "core mihomo alpha binary version"),
-            .init(titleKey: "native.settings.clash.networkInterfaces", category: .clash, icon: "network", sheet: .networkInterfaces, keywords: "network interface mac address ip"),
-            .init(titleKey: "native.settings.clash.tunnels", category: .clash, icon: "arrow.triangle.swap", sheet: .tunnels, keywords: "tunnel forwarding port"),
-            .init(titleKey: "native.settings.clash.updateGeo", category: .clash, icon: "map", sheet: nil, keywords: "geo geoip geosite update"),
-            .init(titleKey: "settings.components.verge.basic.fields.language", category: .basic, icon: "globe", sheet: nil, keywords: "language locale 语言"),
-            .init(titleKey: "settings.components.verge.basic.fields.themeMode", category: .basic, icon: "circle.lefthalf.filled", sheet: nil, keywords: "theme dark light appearance"),
-            .init(titleKey: "settings.components.verge.basic.fields.startPage", category: .basic, icon: "house", sheet: nil, keywords: "start page home"),
-            .init(titleKey: "settings.components.verge.basic.fields.copyEnvType", category: .basic, icon: "terminal", sheet: nil, keywords: "env terminal shell bash fish nushell"),
-            .init(titleKey: "settings.components.verge.basic.fields.startupScript", category: .basic, icon: "doc.badge.gearshape", sheet: nil, keywords: "startup script"),
-            .init(titleKey: "native.settings.verge.theme", category: .basic, icon: "paintpalette", sheet: .theme, keywords: "theme accent color"),
-            .init(titleKey: "native.settings.verge.layout", category: .basic, icon: "rectangle.3.group", sheet: .layout, keywords: "layout traffic graph memory columns tray speed sidebar"),
-            .init(titleKey: "native.settings.verge.misc", category: .basic, icon: "ellipsis.circle", sheet: .misc, keywords: "misc latency timeout auto close update enhanced"),
-            .init(titleKey: "native.settings.verge.backup", category: .basic, icon: "externaldrive", sheet: .backup, keywords: "backup restore webdav export import"),
-            .init(titleKey: "settings.components.verge.advanced.fields.runtimeConfig", category: .advanced, icon: "doc.plaintext", sheet: .runtimeConfig, keywords: "runtime config yaml"),
-            .init(titleKey: "settings.components.verge.advanced.fields.openConfDir", category: .advanced, icon: "folder", sheet: nil, keywords: "open config folder directory"),
-            .init(titleKey: "settings.components.verge.advanced.fields.openCoreDir", category: .advanced, icon: "folder", sheet: nil, keywords: "open core folder directory"),
-            .init(titleKey: "settings.components.verge.advanced.fields.openLogsDir", category: .advanced, icon: "folder", sheet: nil, keywords: "open logs folder"),
-            .init(titleKey: "settings.components.verge.advanced.fields.checkUpdates", category: .advanced, icon: "arrow.triangle.2.circlepath", sheet: nil, keywords: "update version release"),
-            .init(titleKey: "settings.components.verge.advanced.fields.exportDiagnostics", category: .advanced, icon: "stethoscope", sheet: nil, keywords: "diagnostics export report"),
-            .init(titleKey: "settings.components.verge.advanced.fields.exit", category: .advanced, icon: "rectangle.portrait.and.arrow.right", sheet: nil, keywords: "exit quit"),
-            .init(titleKey: "settings.components.verge.advanced.fields.backupSetting", category: .advanced, icon: "externaldrive", sheet: .backup, keywords: "backup webdav local"),
+            .init(titleKey: "settings.sections.clash.form.fields.unifiedDelay", category: .clash, icon: "timer", sheet: nil, keywords: "unified delay 统一延迟 統一延遲 遅延"),
+            .init(titleKey: "settings.sections.clash.form.fields.logLevel", category: .clash, icon: "text.alignleft", sheet: nil, keywords: "log level 日志级别 日誌等級 ログレベル"),
+            .init(titleKey: "settings.sections.clash.form.fields.portConfig", category: .clash, icon: "number", sheet: .ports, keywords: "port mixed socks http 端口 連接埠 ポート"),
+            .init(titleKey: "native.settings.clash.external", category: .clash, icon: "server.rack", sheet: .external, keywords: "controller secret api external 外部控制器 外部コントローラー 控制器 密钥 密鑰"),
+            .init(titleKey: "native.settings.clash.webUI", category: .clash, icon: "safari", sheet: .webUI, keywords: "web ui dashboard url 面板 网页面板 網頁面板 ダッシュボード"),
+            .init(titleKey: "settings.sections.clash.form.fields.clashCore", category: .clash, icon: "cpu", sheet: nil, keywords: "core mihomo alpha binary version 内核 核心 內核 コア"),
+            .init(titleKey: "native.settings.clash.networkInterfaces", category: .clash, icon: "network", sheet: .networkInterfaces, keywords: "network interface mac address ip 网络接口 網路介面 ネットワークインターフェース"),
+            .init(titleKey: "native.settings.clash.tunnels", category: .clash, icon: "arrow.triangle.swap", sheet: .tunnels, keywords: "tunnel forwarding port 隧道 端口转发 連接埠轉送 ポート転送"),
+            .init(titleKey: "native.settings.clash.updateGeo", category: .clash, icon: "map", sheet: nil, keywords: "geo geoip geosite update 地理数据库 地理資料庫 地理位置"),
+            .init(titleKey: "settings.components.verge.basic.fields.language", category: .basic, icon: "globe", sheet: nil, keywords: "language locale 语言 語言 言語"),
+            .init(titleKey: "settings.components.verge.basic.fields.themeMode", category: .basic, icon: "circle.lefthalf.filled", sheet: nil, keywords: "theme dark light appearance 主题 主題 深色 浅色 外観 外觀 テーマ"),
+            .init(titleKey: "settings.components.verge.basic.fields.startPage", category: .basic, icon: "house", sheet: nil, keywords: "start page home 启动页 啟動頁 ホーム 開始ページ"),
+            .init(titleKey: "settings.components.verge.basic.fields.copyEnvType", category: .basic, icon: "terminal", sheet: nil, keywords: "env terminal shell bash fish nushell 终端 環境変数 环境变量 シェル"),
+            .init(titleKey: "settings.components.verge.basic.fields.startupScript", category: .basic, icon: "doc.badge.gearshape", sheet: nil, keywords: "startup script 启动脚本 啟動指令碼 起動スクリプト"),
+            .init(titleKey: "native.settings.verge.theme", category: .basic, icon: "paintpalette", sheet: .theme, keywords: "theme accent color 主题 強調色 アクセント 颜色 顏色"),
+            .init(titleKey: "native.settings.verge.layout", category: .basic, icon: "rectangle.3.group", sheet: .layout, keywords: "layout traffic graph memory columns tray speed sidebar 布局 版面 网速 網速 内存 記憶體 カラム 列 トレイ 常驻 常駐 レイアウト"),
+            .init(titleKey: "native.settings.verge.misc", category: .basic, icon: "ellipsis.circle", sheet: .misc, keywords: "misc latency timeout auto close update enhanced 杂项 其他 その他 延迟测试 延遲測試 自动关闭 自動關閉 自動更新"),
+            .init(titleKey: "native.settings.verge.backup", category: .basic, icon: "externaldrive", sheet: .backup, keywords: "backup restore webdav export import 备份 備份 バックアップ 恢复 恢復 復元 导入 匯入 匯出"),
+            .init(titleKey: "settings.components.verge.advanced.fields.runtimeConfig", category: .advanced, icon: "doc.plaintext", sheet: .runtimeConfig, keywords: "runtime config yaml 运行时配置 執行時設定 ランタイム設定"),
+            .init(titleKey: "settings.components.verge.advanced.fields.openConfDir", category: .advanced, icon: "folder", sheet: nil, keywords: "open config folder directory 配置目录 設定目錄 打开 開啟 フォルダ"),
+            .init(titleKey: "settings.components.verge.advanced.fields.openCoreDir", category: .advanced, icon: "folder", sheet: nil, keywords: "open core folder directory 核心目录 核心目錄 コアフォルダ"),
+            .init(titleKey: "settings.components.verge.advanced.fields.openLogsDir", category: .advanced, icon: "folder", sheet: nil, keywords: "open logs folder 日志目录 日誌目錄 ログフォルダ"),
+            .init(titleKey: "settings.components.verge.advanced.fields.checkUpdates", category: .advanced, icon: "arrow.triangle.2.circlepath", sheet: nil, keywords: "update version release 检查更新 檢查更新 アップデート 更新 版本"),
+            .init(titleKey: "settings.components.verge.advanced.fields.exportDiagnostics", category: .advanced, icon: "stethoscope", sheet: nil, keywords: "diagnostics export report 诊断 診斷 导出 匯出 診断"),
+            .init(titleKey: "native.settings.verge.lightweightTitle", category: .advanced, icon: "menubar.rectangle", sheet: nil, keywords: "lightweight menu bar dock tray auto 轻量 菜单栏 常驻 隱藏程式塢 轻量模式 メニューバー 常駐 軽量モード"),
+            .init(titleKey: "settings.components.verge.advanced.fields.exit", category: .advanced, icon: "rectangle.portrait.and.arrow.right", sheet: nil, keywords: "exit quit 退出 结束 結束 終了"),
+            .init(titleKey: "settings.components.verge.advanced.fields.backupSetting", category: .advanced, icon: "externaldrive", sheet: .backup, keywords: "backup webdav local 备份 備份 バックアップ"),
         ]
     }
 
@@ -112,21 +113,27 @@ struct SettingsView: View {
             PageHeader(l10n.t("settings.page.title")) {
                 SearchField(text: $search, placeholder: l10n.t("native.settings.search"), width: 230)
                 Button {
-                    NSWorkspace.shared.open(URL(string: "https://clash-verge-rev.github.io/index.html")!)
+                    if let url = URL(string: "https://clash-verge-rev.github.io/index.html") {
+                        NSWorkspace.shared.open(url)
+                    }
                 } label: {
                     Image(systemName: "questionmark.circle")
                         .frame(width: 18, height: 18)
                 }
                 .buttonStyle(.verge())
                 .help(l10n.t("settings.page.actions.manual"))
+                .accessibilityLabel(Text(l10n.t("settings.page.actions.manual")))
                 Button {
-                    NSWorkspace.shared.open(URL(string: "https://github.com/clash-verge-rev/clash-verge-rev")!)
+                    if let url = URL(string: "https://github.com/clash-verge-rev/clash-verge-rev") {
+                        NSWorkspace.shared.open(url)
+                    }
                 } label: {
                     Image(systemName: "chevron.left.forwardslash.chevron.right")
                         .frame(width: 18, height: 18)
                 }
                 .buttonStyle(.verge())
                 .help(l10n.t("settings.page.actions.github"))
+                .accessibilityLabel(Text(l10n.t("settings.page.actions.github")))
             }
 
             if case .failed(let message) = model.coreState, model.corePath.isEmpty {
@@ -201,6 +208,7 @@ struct SettingsView: View {
             ForEach(SettingsCategory.allCases) { item in
                 Button {
                     category = item
+                    search = ""
                 } label: {
                     HStack(spacing: 9) {
                         Image(systemName: item.icon)
@@ -221,6 +229,8 @@ struct SettingsView: View {
                     .contentShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
                 }
                 .buttonStyle(.plain)
+                .accessibilityLabel(Text(l10n.t(item.titleKey)))
+                .accessibilityAddTraits(category == item ? .isSelected : [])
             }
         }
         .padding(7)
@@ -231,7 +241,7 @@ struct SettingsView: View {
     private var searchResultsView: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 10) {
-                SectionLabel(l10n.t("settings.search.results"), trailing: "\(searchResults.count)")
+                SectionLabel(l10n.t("settings.search.results"), trailing: SettingsFormatting.number(searchResults.count, locale: l10n.locale))
                 if searchResults.isEmpty {
                     EmptyStateView(icon: "magnifyingglass", title: l10n.t("native.settings.noResults"), description: l10n.t("settings.search.empty"))
                         .frame(minHeight: 260)
@@ -322,12 +332,13 @@ struct SettingsView: View {
             .accessibilityLabel(label)
     }
 
-    private func menuPicker<T: Hashable, Content: View>(selection: Binding<T>, @ViewBuilder content: () -> Content) -> some View {
-        Picker("", selection: selection) { content() }
+    private func menuPicker<T: Hashable, Content: View>(_ label: String, selection: Binding<T>, @ViewBuilder content: () -> Content) -> some View {
+        Picker(label, selection: selection) { content() }
             .labelsHidden()
             .pickerStyle(.menu)
             .controlSize(.small)
             .frame(minWidth: 130)
+            .accessibilityLabel(Text(label))
     }
 
     private func chevronButton(title: String, subtitle: String? = nil, icon: String, tint: Color = .vergeAccent, divider: Bool = true, action: @escaping () -> Void) -> some View {
@@ -406,6 +417,7 @@ struct SettingsView: View {
                         }
                         .buttonStyle(.verge())
                         .help(l10n.t("native.settings.clash.dnsEditor"))
+                        .accessibilityLabel(Text(l10n.t("native.settings.clash.dnsEditor")))
                         switchToggle(actionBinding(get: { model.activeDNSOverride }, action: { value in Task { _ = await model.toggleDNSOverride(value) } }), label: l10n.t("settings.sections.clash.form.fields.dnsOverwrite"), disabled: model.currentProfile == nil || model.isApplyingConfig)
                     }
                 }
@@ -416,7 +428,7 @@ struct SettingsView: View {
                     switchToggle(actionBinding(get: { model.clash.unifiedDelay }, action: { value in Task { await model.setClashRuntimeBool("unified-delay", value) } }), label: l10n.t("settings.sections.clash.form.fields.unifiedDelay"))
                 }
                 SettingRow(title: l10n.t("settings.sections.clash.form.fields.logLevel"), icon: "text.alignleft", iconTint: .vergeTextSecondary, showDivider: false) {
-                    menuPicker(selection: Binding(
+                    menuPicker(l10n.t("settings.sections.clash.form.fields.logLevel"), selection: Binding(
                         get: { model.clash.logLevel },
                         set: { value in Task { await model.setRuntimeLogLevel(value) } }
                     )) {
@@ -430,8 +442,8 @@ struct SettingsView: View {
             settingsCard(l10n.t("native.settings.clash.portConfig"), icon: "number", tint: .vergeTeal) {
                 chevronButton(title: l10n.t("native.settings.clash.portConfig"), subtitle: "\(l10n.t("native.settings.verge.portMixed")): \(model.clash.mixedPort)", icon: "number", tint: .vergeTeal, divider: true, action: { sheet = .ports })
                 chevronButton(title: l10n.t("native.settings.clash.external"), subtitle: model.verge.enableExternalController ? l10n.t("shared.statuses.enabled") : l10n.t("shared.statuses.disabled"), icon: "server.rack", tint: .vergePurple, divider: true, action: { sheet = .external })
-                chevronButton(title: l10n.t("native.settings.clash.webUI"), subtitle: model.verge.webUIList.isEmpty ? l10n.t("native.profiles.empty.title") : "\(model.verge.webUIList.count)", icon: "safari", tint: .vergeAccent, divider: true, action: { sheet = .webUI })
-                chevronButton(title: l10n.t("native.settings.clash.networkInterfaces"), subtitle: "\(model.networkInterfaces.count)", icon: "network", tint: .vergeTeal, divider: true, action: {
+                chevronButton(title: l10n.t("native.settings.clash.webUI"), subtitle: model.verge.webUIList.isEmpty ? l10n.t("native.profiles.empty.title") : SettingsFormatting.number(model.verge.webUIList.count, locale: l10n.locale), icon: "safari", tint: .vergeAccent, divider: true, action: { sheet = .webUI })
+                chevronButton(title: l10n.t("native.settings.clash.networkInterfaces"), subtitle: SettingsFormatting.number(model.networkInterfaces.count, locale: l10n.locale), icon: "network", tint: .vergeTeal, divider: true, action: {
                     model.refreshSystemInfo()
                     sheet = .networkInterfaces
                 })
@@ -453,7 +465,7 @@ struct SettingsView: View {
 
             settingsCard(l10n.t("native.settings.clash.core"), icon: "cpu", tint: .vergePurple) {
                 SettingRow(title: l10n.t("native.settings.clash.core"), subtitle: l10n.t("native.core.installHint"), icon: "cpu", iconTint: .vergePurple, showDivider: true) {
-                    menuPicker(selection: Binding(
+                    menuPicker(l10n.t("native.settings.clash.core"), selection: Binding(
                         get: { model.verge.clashCore },
                         set: { value in Task { await model.setCoreVariant(value) } }
                     )) {
@@ -477,7 +489,7 @@ struct SettingsView: View {
 
     private var tunnelsSummary: String {
         let count = model.clash.mapping["tunnels"]?.arrayValue?.count ?? 0
-        return count == 0 ? l10n.t("native.settings.verge.tunnelEmpty") : "\(count)"
+        return count == 0 ? l10n.t("native.settings.verge.tunnelEmpty") : SettingsFormatting.number(count, locale: l10n.locale)
     }
 
     // MARK: Verge basic
@@ -486,9 +498,9 @@ struct SettingsView: View {
         VStack(spacing: 14) {
             settingsCard(l10n.t("settings.components.verge.basic.title"), icon: "slider.horizontal.3", tint: .vergeAccent) {
                 SettingRow(title: l10n.t("settings.components.verge.basic.fields.language"), icon: "globe", iconTint: .vergeTeal) {
-                    menuPicker(selection: Binding(
-                        get: { model.verge.language },
-                        set: { value in model.setVerge(\.language, value) }
+                    menuPicker(l10n.t("settings.components.verge.basic.fields.language"), selection: Binding(
+                        get: { Localization.normalize(model.verge.language) },
+                        set: { value in model.setVerge(\.language, Localization.normalize(value)) }
                     )) {
                         ForEach(Localization.supportedLanguages) { language in
                             Text(language.label).tag(language.code)
@@ -512,11 +524,13 @@ struct SettingsView: View {
                             }
                             .buttonStyle(.plain)
                             .help(l10n.t(mode.titleKey))
+                            .accessibilityLabel(Text(l10n.t(mode.titleKey)))
+                            .accessibilityAddTraits(model.verge.themeMode == mode ? .isSelected : [])
                         }
                     }
                 }
                 SettingRow(title: l10n.t("settings.components.verge.basic.fields.startPage"), icon: "house", iconTint: .vergeAccent) {
-                    menuPicker(selection: Binding(
+                    menuPicker(l10n.t("settings.components.verge.basic.fields.startPage"), selection: Binding(
                         get: { AppPage.page(forPath: model.verge.startPage) },
                         set: { page in model.setVerge(\.startPage, page.path) }
                     )) {
@@ -527,7 +541,7 @@ struct SettingsView: View {
                 }
                 SettingRow(title: l10n.t("settings.components.verge.basic.fields.copyEnvType"), icon: "terminal", iconTint: .vergeTextSecondary) {
                     HStack(spacing: 7) {
-                        menuPicker(selection: Binding(
+                        menuPicker(l10n.t("settings.components.verge.basic.fields.copyEnvType"), selection: Binding(
                             get: { model.verge.envType },
                             set: { value in model.setVerge(\.envType, value) }
                         )) {
@@ -543,6 +557,8 @@ struct SettingsView: View {
                                 .frame(width: 22, height: 22)
                         }
                         .buttonStyle(.verge())
+                        .help(l10n.t("native.settings.verge.copyEnv"))
+                        .accessibilityLabel(Text(l10n.t("native.settings.verge.copyEnv")))
                     }
                 }
                 SettingRow(title: l10n.t("settings.components.verge.basic.fields.startupScript"), icon: "doc.badge.gearshape", iconTint: .vergeWarning, showDivider: false) {
@@ -567,6 +583,8 @@ struct SettingsView: View {
                                     .frame(width: 20, height: 20)
                             }
                             .buttonStyle(.verge())
+                            .help(l10n.t("native.common.remove"))
+                            .accessibilityLabel(Text(l10n.t("native.common.remove")))
                         }
                     }
                 }
@@ -613,7 +631,7 @@ struct SettingsView: View {
                 Button {
                     Task { await model.checkForUpdates() }
                 } label: {
-                    SettingRow(title: l10n.t("settings.components.verge.advanced.fields.checkUpdates"), subtitle: model.lastUpdateCheck.map { Format.relative($0) }, icon: "arrow.triangle.2.circlepath", iconTint: .vergeSuccess) {
+                    SettingRow(title: l10n.t("settings.components.verge.advanced.fields.checkUpdates"), subtitle: model.lastUpdateCheck.map { SettingsFormatting.relative($0, locale: l10n.locale) }, icon: "arrow.triangle.2.circlepath", iconTint: .vergeSuccess) {
                         if model.isCheckingUpdate {
                             ProgressView().controlSize(.mini).scaleEffect(0.75)
                         } else {
@@ -638,6 +656,7 @@ struct SettingsView: View {
                         }
                         .buttonStyle(.verge())
                         .help(l10n.t("native.common.copy"))
+                        .accessibilityLabel(Text(l10n.t("native.common.copy")))
                         Button(l10n.t("native.common.export")) {
                             model.exportDiagnostics()
                         }
@@ -645,8 +664,17 @@ struct SettingsView: View {
                     }
                 }
 
-                SettingRow(title: l10n.t("native.settings.verge.lightweightTitle"), subtitle: l10n.t("native.settings.verge.lightweightDescription"), icon: "menubar.rectangle", iconTint: .vergeTeal) {
-                    EmptyView()
+                SettingRow(
+                    title: l10n.t("native.settings.verge.lightweightTitle"),
+                    subtitle: l10n.t("native.settings.verge.lightweightDescription"),
+                    icon: "menubar.rectangle",
+                    iconTint: .vergeTeal,
+                    showDivider: true
+                ) {
+                    switchToggle(
+                        vergeBoolBinding(\.enableAutoLightWeightMode),
+                        label: l10n.t("native.settings.verge.lightweightTitle")
+                    )
                 }
 
                 HStack(spacing: 10) {
@@ -665,6 +693,8 @@ struct SettingsView: View {
                             .frame(width: 22, height: 22)
                     }
                     .buttonStyle(.verge())
+                    .help(l10n.t("native.common.copy"))
+                    .accessibilityLabel(Text(l10n.t("native.common.copy")))
                 }
                 .padding(.vertical, 10)
 

@@ -1,5 +1,6 @@
 import Foundation
 import XCTest
+import Darwin
 @testable import ClashVergeCore
 
 final class ConfigRendererTests: XCTestCase {
@@ -88,9 +89,12 @@ final class ConfigRendererTests: XCTestCase {
         XCTAssertEqual(config["log-level"]?.stringValue, "info")
         XCTAssertEqual(config["allow-lan"]?.boolValue, false)
         XCTAssertEqual(config["ipv6"]?.boolValue, true)
-        XCTAssertEqual(config["tun"]?.objectValue?["enable"]?.boolValue, false)
-        XCTAssertEqual(config["tun"]?.objectValue?["stack"]?.stringValue, "system")
-        XCTAssertEqual(config["tun"]?.objectValue?["mtu"]?.intValue, 1400)
+        // Legacy TUN keys from profiles and config.yaml are never written to runtime config.
+        XCTAssertEqual(config["tun"], .object(["enable": .bool(false)]))
+        XCTAssertNil(config["tun"]?.objectValue?["stack"])
+        XCTAssertNil(config["tun"]?.objectValue?["mtu"])
+        XCTAssertNil(clash.mapping["tun"])
+        XCTAssertNil(clash.mapping["redir-port"])
         XCTAssertEqual(config["dns"]?.objectValue?["enable"]?.boolValue, true)
         XCTAssertEqual(config["dns"]?.objectValue?["enhanced-mode"]?.stringValue, "fake-ip")
 
@@ -101,12 +105,17 @@ final class ConfigRendererTests: XCTestCase {
         var verge = VergeConfig()
         verge.vergeSocksEnabled = true
         verge.vergeHttpEnabled = true
-        verge.vergeRedirEnabled = true
         verge.enableExternalController = true
         var modifiedClash = clash
         modifiedClash.mapping["socks-port"] = .int(7898)
         modifiedClash.mapping["port"] = .int(7899)
         modifiedClash.mapping["redir-port"] = .int(7895)
+        modifiedClash.mapping["tproxy-port"] = .int(7893)
+        modifiedClash.mapping["tun"] = .object([
+            "enable": .bool(true),
+            "stack": .string("gvisor"),
+            "mtu": .int(1280),
+        ])
         let enabledInput = RuntimeRenderInput(
             profileConfig: try baseProfile(),
             profileName: "Test Profile",
@@ -117,7 +126,9 @@ final class ConfigRendererTests: XCTestCase {
         let enabled = try XCTUnwrap(enabledRendered.config.objectValue)
         XCTAssertEqual(enabled["socks-port"]?.intValue, 7898)
         XCTAssertEqual(enabled["port"]?.intValue, 7899)
-        XCTAssertEqual(enabled["redir-port"]?.intValue, 7895)
+        XCTAssertNil(enabled["redir-port"])
+        XCTAssertNil(enabled["tproxy-port"])
+        XCTAssertEqual(enabled["tun"], .object(["enable": .bool(false)]))
         XCTAssertEqual(enabled["external-controller"]?.stringValue, modifiedClash.externalController)
 
         // Disabled listeners are removed even when the app config does not mention them.
@@ -157,8 +168,9 @@ final class ConfigRendererTests: XCTestCase {
         XCTAssertEqual(dns["listen"]?.stringValue, "127.0.0.1:10553")
         let tun = try XCTUnwrap(config["tun"]?.objectValue)
         // The Network Extension intercepts traffic; mihomo must never create its own utun.
+        XCTAssertEqual(config["tun"], .object(["enable": .bool(false)]))
         XCTAssertEqual(tun["enable"]?.boolValue, false)
-        XCTAssertEqual(tun["mtu"]?.intValue, 1500)
+        XCTAssertNil(tun["mtu"])
         XCTAssertNil(tun["dns-mode"])
 
         // A custom DNS listener port is honored for development builds.
@@ -204,9 +216,7 @@ final class ConfigRendererTests: XCTestCase {
         XCTAssertNil(redirDNS["fake-ip-range"])
         XCTAssertNil(redirDNS["fake-ip-range6"])
         XCTAssertNil(redirDNS["listen"])
-        XCTAssertNil(redirConfig["tun"]?.objectValue?["dns-mode"])
-        XCTAssertEqual(redirConfig["tun"]?.objectValue?["enable"]?.boolValue, false)
-        XCTAssertEqual(redirConfig["tun"]?.objectValue?["mtu"]?.intValue, 1500)
+        XCTAssertEqual(redirConfig["tun"], .object(["enable": .bool(false)]))
 
         // TUN off leaves DNS untouched and still never enables mihomo's TUN.
         let dnsDisabled = try parseYAML("dns:\n  enable: false\n")
@@ -219,11 +229,9 @@ final class ConfigRendererTests: XCTestCase {
         let offConfig = try XCTUnwrap(offRendered.config.objectValue)
         XCTAssertEqual(offConfig["dns"]?.objectValue?["enable"]?.boolValue, false)
         XCTAssertNil(offConfig["dns"]?.objectValue?["listen"])
-        XCTAssertNil(offConfig["tun"]?.objectValue?["dns-mode"])
-        XCTAssertEqual(offConfig["tun"]?.objectValue?["enable"]?.boolValue, false)
-        XCTAssertEqual(offConfig["tun"]?.objectValue?["mtu"]?.intValue, 1500)
+        XCTAssertEqual(offConfig["tun"], .object(["enable": .bool(false)]))
 
-        // Existing tun keys survive enabling but the enable flag is always forced off.
+        // Legacy tun keys are stripped even when present in the profile and clash config.
         let existingTun = try parseYAML("tun:\n  enable: true\n  stack: gvisor\n  auto-route: false\n  mtu: 1400\n")
         let minimalClash = ClashConfig(mapping: ["tun": .object(["enable": .bool(true)])])
         let existingRendered = try ConfigRenderer.render(RuntimeRenderInput(
@@ -233,10 +241,10 @@ final class ConfigRendererTests: XCTestCase {
             verge: verge
         ))
         let existingConfig = try XCTUnwrap(existingRendered.config.objectValue)
-        XCTAssertEqual(existingConfig["tun"]?.objectValue?["stack"]?.stringValue, "gvisor")
-        XCTAssertEqual(existingConfig["tun"]?.objectValue?["auto-route"]?.boolValue, false)
-        XCTAssertEqual(existingConfig["tun"]?.objectValue?["enable"]?.boolValue, false)
-        XCTAssertEqual(existingConfig["tun"]?.objectValue?["mtu"]?.intValue, 1400)
+        XCTAssertEqual(existingConfig["tun"], .object(["enable": .bool(false)]))
+        XCTAssertNil(existingConfig["tun"]?.objectValue?["stack"])
+        XCTAssertNil(existingConfig["tun"]?.objectValue?["auto-route"])
+        XCTAssertNil(existingConfig["tun"]?.objectValue?["mtu"])
         XCTAssertEqual(existingConfig["dns"]?.objectValue?["listen"]?.stringValue, "127.0.0.1:10553")
     }
 
@@ -253,7 +261,7 @@ final class ConfigRendererTests: XCTestCase {
         ))
         let config = try XCTUnwrap(rendered.config.objectValue)
         XCTAssertEqual(config["dns"]?.objectValue?["listen"]?.stringValue, "127.0.0.1:10553")
-        XCTAssertEqual(config["tun"]?.objectValue?["enable"]?.boolValue, false)
+        XCTAssertEqual(config["tun"], .object(["enable": .bool(false)]))
         XCTAssertTrue(rendered.discardedKeys.contains("dns.listen"))
         XCTAssertTrue(rendered.discardedKeys.contains("tun.enable"))
     }
@@ -479,9 +487,9 @@ final class ConfigRendererTests: XCTestCase {
         XCTAssertNil(dns["fallback-filter"]?.objectValue?["domain"])
         XCTAssertEqual(config["hosts"]?.objectValue?["new.example"]?.stringValue, "192.0.2.2")
         XCTAssertNil(config["hosts"]?.objectValue?["old.example"])
-        XCTAssertEqual(config["tun"]?.objectValue?["mtu"]?.intValue, 1400)
-        XCTAssertEqual(config["tun"]?.objectValue?["enable"]?.boolValue, false)
-        XCTAssertEqual(config["tun"]?.objectValue?["stack"]?.stringValue, "system")
+        XCTAssertEqual(config["tun"], .object(["enable": .bool(false)]))
+        XCTAssertNil(config["tun"]?.objectValue?["mtu"])
+        XCTAssertNil(config["tun"]?.objectValue?["stack"])
         XCTAssertEqual(config["extra"]?.objectValue?["nested"]?.objectValue?["a"]?.intValue, 1)
         XCTAssertEqual(config["extra"]?.objectValue?["nested"]?.objectValue?["b"]?.intValue, 2)
         XCTAssertEqual(config["new-top"]?.stringValue, "added")
@@ -781,14 +789,14 @@ final class ConfigRendererTests: XCTestCase {
         XCTAssertEqual(config["mixed-port"]?.intValue, 7897)
         XCTAssertEqual(config["secret"]?.stringValue, clash.secret)
         XCTAssertEqual(config["allow-lan"]?.boolValue, true)
-        XCTAssertEqual(config["bind-address"]?.stringValue, "127.0.0.1")
-        XCTAssertEqual(config["tun"]?.objectValue?["mtu"]?.intValue, 1400)
-        XCTAssertEqual(config["tun"]?.objectValue?["enable"]?.boolValue, false)
+        XCTAssertEqual(config["bind-address"]?.stringValue, "*")
+        XCTAssertEqual(config["tun"], .object(["enable": .bool(false)]))
+        XCTAssertNil(config["tun"]?.objectValue?["mtu"])
         XCTAssertEqual(config["dns"]?.objectValue?["enable"]?.boolValue, true)
         XCTAssertEqual(config["dns"]?.objectValue?["listen"]?.stringValue, "127.0.0.1:10553")
         XCTAssertNil(config["socks-port"])
         XCTAssertEqual(config["extra-key"]?.stringValue, "kept")
-        for key in ["mixed-port", "secret", "tun.mtu", "tun.enable", "allow-lan", "dns.enable", "dns.listen", "socks-port"] {
+        for key in ["mixed-port", "secret", "tun.enable", "allow-lan", "dns.enable", "dns.listen", "socks-port"] {
             XCTAssertTrue(rendered.discardedKeys.contains(key), "missing discarded key \(key) in \(rendered.discardedKeys)")
             XCTAssertEqual(rendered.discardedKeys.filter { $0 == key }.count, 1, "duplicate discarded key \(key)")
         }
@@ -797,19 +805,38 @@ final class ConfigRendererTests: XCTestCase {
             entry.level == "warn" && entry.message.contains("`mixed-port` is managed by Settings")
         }))
         XCTAssertTrue(profileLogs.contains(where: { entry in
-            entry.level == "warn" && entry.message.contains("`tun.mtu` is managed by Settings")
+            entry.level == "warn" && entry.message.contains("`tun.enable` is managed by Settings")
         }))
 
-        // Profile-provided GUI tun keys are authoritative even without a clash tun entry.
+        // Legacy TUN keys cannot be reintroduced by profile scripts or clashConfig.
         let profileTunRendered = try ConfigRenderer.render(RuntimeRenderInput(
-            profileConfig: try parseYAML("tun:\n  enable: false\n  mtu: 1400\n"),
+            profileConfig: try parseYAML("tun:\n  enable: false\n  mtu: 1400\n  device: utun9\n"),
             profileName: "TunAuth",
-            profileScript: "function main(config) { config.tun.mtu = 900; return config; }",
+            profileScript: "function main(config) { config.tun.mtu = 900; config.tun.device = 'utun7'; return config; }",
             clashConfig: ClashConfig.template(),
             verge: VergeConfig()
         ))
-        XCTAssertEqual(profileTunRendered.config.objectValue?["tun"]?.objectValue?["mtu"]?.intValue, 1400)
-        XCTAssertTrue(profileTunRendered.discardedKeys.contains("tun.mtu"))
+        XCTAssertEqual(profileTunRendered.config.objectValue?["tun"], .object(["enable": .bool(false)]))
+        XCTAssertNil(profileTunRendered.config.objectValue?["tun"]?.objectValue?["mtu"])
+        XCTAssertNil(profileTunRendered.config.objectValue?["tun"]?.objectValue?["device"])
+        XCTAssertTrue(profileTunRendered.discardedKeys.contains("tun.enable"))
+
+        // Old clashConfig.tun fields are ignored by runtime rendering.
+        var managedClash = ClashConfig.template()
+        managedClash.mapping["tun"] = .object(["enable": .bool(false), "mtu": .int(1400), "stack": .string("system")])
+        let managedTunRendered = try ConfigRenderer.render(RuntimeRenderInput(
+            profileConfig: try parseYAML("tun:\n  enable: false\n  mtu: 1300\n  device: utun9\n"),
+            profileName: "TunManaged",
+            profileScript: "function main(config) { config.tun.mtu = 900; config.tun.device = 'utun7'; config.tun.enable = true; return config; }",
+            clashConfig: managedClash,
+            verge: VergeConfig()
+        ))
+        let managedTun = try XCTUnwrap(managedTunRendered.config.objectValue?["tun"]?.objectValue)
+        XCTAssertEqual(managedTun.count, 1)
+        XCTAssertEqual(managedTun["enable"]?.boolValue, false)
+        XCTAssertNil(managedTun["mtu"])
+        XCTAssertNil(managedTun["device"])
+        XCTAssertTrue(managedTunRendered.discardedKeys.contains("tun.enable"))
     }
 
     // MARK: validateScript
@@ -842,7 +869,7 @@ final class ConfigRendererTests: XCTestCase {
                 clashConfig: ClashConfig(mapping: ["allow-lan": .bool(true)]),
                 verge: VergeConfig()
             ))
-            XCTAssertEqual(rendered.config["bind-address"]?.stringValue, address, "explicit loopback bind must be preserved: \(address)")
+            XCTAssertEqual(rendered.config["bind-address"]?.stringValue, "*", "loopback bind with allow-lan must become *: \(address)")
         }
         let custom = try ConfigRenderer.render(RuntimeRenderInput(
             profileConfig: try parseYAML("allow-lan: true\nbind-address: 192.168.1.2\n"),
@@ -912,13 +939,499 @@ final class ConfigRendererTests: XCTestCase {
         XCTAssertEqual(tunnels[0].objectValue?["port"]?.intValue, 123)
         XCTAssertEqual(tunnels[1].objectValue?["port"]?.intValue, 124)
 
-        // Null mtu gets the default too.
+        // Legacy TUN blocks with null mtu are stripped to the disabled runtime mapping.
         let nullMTU = try ConfigRenderer.render(RuntimeRenderInput(
             profileConfig: try parseYAML("tun:\n  enable: false\n  mtu:\n"),
             profileName: "MTU",
             clashConfig: ClashConfig(mapping: [:]),
             verge: VergeConfig()
         ))
-        XCTAssertEqual(nullMTU.config["tun"]?.objectValue?["mtu"]?.intValue, 1500)
+        XCTAssertEqual(nullMTU.config["tun"], .object(["enable": .bool(false)]))
+        XCTAssertNil(nullMTU.config["tun"]?.objectValue?["mtu"])
     }
+
+    // MARK: - Hardening / compatibility regressions
+
+    private func withEnvironment(_ key: String, value: String?, body: () throws -> Void) rethrows {
+        let old = getenv(key).map { String(cString: $0) }
+        if let value {
+            setenv(key, value, 1)
+        } else {
+            unsetenv(key)
+        }
+        defer {
+            if let old {
+                setenv(key, old, 1)
+            } else {
+                unsetenv(key)
+            }
+        }
+        try body()
+    }
+
+    func testDNSPolicyDigestMatchesLegacyFixtureAndConfirmationProtectsOverride() throws {
+        let original = try parseYAML("dns: {nameserver-policy: {a.example: 1.1.1.1, b.example: [8.8.8.8]}}\n")
+        let source = try XCTUnwrap(VergeConfig.dnsOverrideSource(profileUID: "one", profileConfig: original))
+        XCTAssertEqual(source, "8ef58598d6cf78da069e4eabed6fbf435ba5427718d3b54551db1ae8d0c9182c")
+
+        // Formatting/reordering does not change the digest.
+        let reordered = try parseYAML("dns:\n  nameserver-policy:\n    b.example: [8.8.8.8]\n    a.example: 1.1.1.1\nport: 7890\n")
+        XCTAssertEqual(VergeConfig.dnsOverrideSource(profileUID: "one", profileConfig: reordered), source)
+        XCTAssertNil(VergeConfig.dnsOverrideSource(profileUID: "one", profileConfig: try parseYAML("dns: {nameserver: [1.1.1.1]}\n")))
+        XCTAssertNil(VergeConfig.dnsOverrideSource(profileUID: "one", profileConfig: try parseYAML("dns: {proxy-server-nameserver: '   '}\n")))
+
+        let dnsConfig = try parseYAML("dns:\n  nameserver: [8.8.8.8]\n")
+        var verge = VergeConfig()
+        verge.profileDnsSettings["p1"] = true
+        verge.profileDnsConfirmations["p1"] = "stale"
+        let blocked = try ConfigRenderer.render(RuntimeRenderInput(
+            profileConfig: original,
+            profileName: "DNS",
+            clashConfig: ClashConfig.template(),
+            verge: verge,
+            profileUID: "p1",
+            dnsConfig: dnsConfig,
+            dnsOverrideEnabled: true
+        ))
+        XCTAssertEqual(blocked.config["dns"]?.objectValue?["nameserver"]?.arrayValue?.compactMap(\.stringValue), nil)
+        XCTAssertFalse(blocked.config["dns"]?.objectValue?["nameserver-policy"]?.objectValue?.isEmpty ?? true)
+
+        verge.confirmDNSOverride(profileUID: "p1", profileConfig: original)
+        XCTAssertEqual(
+            verge.dnsConfirmation(for: "p1"),
+            VergeConfig.dnsOverrideSource(profileUID: "p1", profileConfig: original)
+        )
+        let allowed = try ConfigRenderer.render(RuntimeRenderInput(
+            profileConfig: original,
+            profileName: "DNS",
+            clashConfig: ClashConfig.template(),
+            verge: verge,
+            profileUID: "p1",
+            dnsConfig: dnsConfig,
+            dnsOverrideEnabled: true
+        ))
+        XCTAssertEqual(allowed.config["dns"]?.objectValue?["nameserver"]?.arrayValue?.compactMap(\.stringValue), ["8.8.8.8"])
+
+        // Changing a provider DNS field auto-disables the override.
+        let changed = try parseYAML("dns: {nameserver-policy: {a.example: 9.9.9.9, b.example: [8.8.8.8]}}\n")
+        let blockedAfterChange = try ConfigRenderer.render(RuntimeRenderInput(
+            profileConfig: changed,
+            profileName: "DNS",
+            clashConfig: ClashConfig.template(),
+            verge: verge,
+            profileUID: "p1",
+            dnsConfig: dnsConfig,
+            dnsOverrideEnabled: true
+        ))
+        XCTAssertEqual(blockedAfterChange.config["dns"]?.objectValue?["nameserver-policy"]?.objectValue?["a.example"]?.stringValue, "9.9.9.9")
+
+        var reconciled = verge
+        XCTAssertFalse(reconciled.reconcileDNSOverride(profileUID: "p1", profileConfig: changed))
+        XCTAssertFalse(reconciled.dnsOverrideEnabled(for: "p1"))
+        XCTAssertNil(reconciled.dnsConfirmation(for: "p1"))
+    }
+
+    func testTunDNSListenerAppliesAfterDNSOverride() throws {
+        var verge = VergeConfig()
+        verge.enableTunMode = true
+        let profile = try parseYAML("ipv6: true\ndns:\n  enable: false\n  enhanced-mode: redir-host\n")
+        let dnsConfig = try parseYAML("""
+        dns:
+          enable: true
+          enhanced-mode: fake-ip
+          listen: 0.0.0.0:1053
+          nameserver: [8.8.8.8]
+        """)
+        let rendered = try ConfigRenderer.render(RuntimeRenderInput(
+            profileConfig: profile,
+            profileName: "TunDNSOverride",
+            clashConfig: ClashConfig.template(),
+            verge: verge,
+            dnsConfig: dnsConfig,
+            dnsOverrideEnabled: true
+        ))
+        let dns = try XCTUnwrap(rendered.config.objectValue?["dns"]?.objectValue)
+        XCTAssertEqual(dns["enable"]?.boolValue, true)
+        XCTAssertEqual(dns["enhanced-mode"]?.stringValue, "fake-ip")
+        XCTAssertEqual(dns["listen"]?.stringValue, "127.0.0.1:10553")
+        XCTAssertEqual(dns["nameserver"]?.arrayValue?.compactMap(\.stringValue), ["8.8.8.8"])
+        XCTAssertEqual(rendered.config.objectValue?["tun"], .object(["enable": .bool(false)]))
+    }
+
+    func testDefaultDNSTemplateUsesLoopbackListener() {
+        XCTAssertTrue(ClashDefaults.defaultDNSConfigTemplate.contains("listen: 127.0.0.1:1053"))
+        XCTAssertFalse(ClashDefaults.defaultDNSConfigTemplate.contains("listen: 0.0.0.0:1053"))
+    }
+
+    func testScriptRunnerUnavailableFailsClosedAndPreservesConfig() throws {
+        let originalOverride = ConfigRenderer.scriptRunnerURLOverride
+        defer { ConfigRenderer.scriptRunnerURLOverride = originalOverride }
+        ConfigRenderer.scriptRunnerURLOverride = { nil }
+        try withEnvironment("CLASH_VERGE_ALLOW_INPROCESS_SCRIPT", value: nil) {
+            XCTAssertThrowsError(try ConfigRenderer.validateScript("function main(config) { return config; }")) { error in
+                XCTAssertTrue(error is ScriptError)
+                XCTAssertTrue(error.localizedDescription.lowercased().contains("unavailable"), error.localizedDescription)
+            }
+            let rendered = try ConfigRenderer.render(RuntimeRenderInput(
+                profileConfig: try parseYAML("mode: rule\nfoo: bar\n"),
+                profileName: "MissingRunner",
+                profileScript: "function main(config) { config.foo = 'changed'; return config; }",
+                clashConfig: ClashConfig.template(),
+                verge: VergeConfig()
+            ))
+            XCTAssertEqual(rendered.config["foo"]?.stringValue, "bar")
+            let logs = rendered.scriptLogs["profile"] ?? []
+            XCTAssertTrue(logs.contains { $0.level == "exception" && $0.message.lowercased().contains("unavailable") }, "\(logs)")
+        }
+    }
+
+    func testInProcessScriptFallbackIsExplicitAndLimitsLogsAndOutput() throws {
+        let originalOverride = ConfigRenderer.scriptRunnerURLOverride
+        defer { ConfigRenderer.scriptRunnerURLOverride = originalOverride }
+        ConfigRenderer.scriptRunnerURLOverride = { nil }
+        try withEnvironment("CLASH_VERGE_ALLOW_INPROCESS_SCRIPT", value: "1") {
+            XCTAssertTrue(try ConfigRenderer.validateScript(ClashDefaults.itemScriptTemplate))
+
+            let logScript = """
+            function main(config) {
+              for (var i = 0; i < 1100; i++) console.log("line " + i);
+              return config;
+            }
+            """
+            let logged = try ConfigRenderer.render(RuntimeRenderInput(
+                profileConfig: try parseYAML("foo: bar\n"),
+                profileName: "LogLimit",
+                profileScript: logScript,
+                clashConfig: ClashConfig.template(),
+                verge: VergeConfig()
+            ))
+            let logs = logged.scriptLogs["profile"] ?? []
+            XCTAssertLessThanOrEqual(logs.count, 1000)
+            XCTAssertGreaterThan(logs.count, 0)
+            XCTAssertEqual(logged.config["foo"]?.stringValue, "bar")
+
+            let oversizedResultScript = "function main(config) { config.blob = 'x'.repeat(11 * 1024 * 1024); return config; }"
+            let rejected = try ConfigRenderer.render(RuntimeRenderInput(
+                profileConfig: try parseYAML("foo: bar\n"),
+                profileName: "OutLimit",
+                profileScript: oversizedResultScript,
+                clashConfig: ClashConfig.template(),
+                verge: VergeConfig()
+            ))
+            XCTAssertEqual(rejected.config["foo"]?.stringValue, "bar")
+            let rejectedLogs = rejected.scriptLogs["profile"] ?? []
+            XCTAssertTrue(rejectedLogs.contains { $0.level == "exception" && $0.message.contains("maximum allowed size") }, "\(rejectedLogs)")
+        }
+
+        // Oversized script sources are rejected before execution in either path.
+        let hugeScript = "//" + String(repeating: "x", count: 10 * 1024 * 1024 + 16)
+        XCTAssertThrowsError(try ConfigRenderer.validateScript(hugeScript)) { error in
+            XCTAssertTrue(error.localizedDescription.contains("maximum allowed size"), error.localizedDescription)
+        }
+    }
+
+    func testOversizedScriptConfigurationIsRejected() throws {
+        let originalOverride = ConfigRenderer.scriptRunnerURLOverride
+        defer { ConfigRenderer.scriptRunnerURLOverride = originalOverride }
+        ConfigRenderer.scriptRunnerURLOverride = { nil }
+        try withEnvironment("CLASH_VERGE_ALLOW_INPROCESS_SCRIPT", value: "1") {
+            let huge = String(repeating: "x", count: 10 * 1024 * 1024 + 64)
+            let rendered = try ConfigRenderer.render(RuntimeRenderInput(
+                profileConfig: .object(["foo": .string("bar"), "blob": .string(huge)]),
+                profileName: "InputLimit",
+                profileScript: "function main(config) { config.foo = 'changed'; return config; }",
+                clashConfig: ClashConfig.template(),
+                verge: VergeConfig()
+            ))
+            XCTAssertEqual(rendered.config["foo"]?.stringValue, "bar")
+            let logs = rendered.scriptLogs["profile"] ?? []
+            XCTAssertTrue(logs.contains { $0.level == "exception" && $0.message.contains("Configuration size exceeds maximum allowed size") }, "\(logs)")
+        }
+    }
+
+    func testRenderedYAMLUsesLegacyTopLevelOrder() throws {
+        let rendered = try ConfigRenderer.render(RuntimeRenderInput(
+            profileConfig: try baseProfile(),
+            profileName: "Ordering",
+            clashConfig: ClashConfig.template(),
+            verge: VergeConfig()
+        ))
+        let topKeys: [String] = rendered.yaml.split(separator: "\n").compactMap { line in
+            guard !line.hasPrefix(" "), !line.hasPrefix("-"), let colon = line.firstIndex(of: ":") else { return nil }
+            return String(line[..<colon])
+        }
+        XCTAssertEqual(topKeys.first, "mode")
+        let modeIndex = try XCTUnwrap(topKeys.firstIndex(of: "mode"))
+        let mixedIndex = try XCTUnwrap(topKeys.firstIndex(of: "mixed-port"))
+        let proxiesIndex = try XCTUnwrap(topKeys.firstIndex(of: "proxies"))
+        let groupsIndex = try XCTUnwrap(topKeys.firstIndex(of: "proxy-groups"))
+        let rulesIndex = try XCTUnwrap(topKeys.firstIndex(of: "rules"))
+        XCTAssertLessThan(modeIndex, mixedIndex)
+        XCTAssertLessThan(mixedIndex, proxiesIndex)
+        XCTAssertLessThan(proxiesIndex, groupsIndex)
+        XCTAssertLessThan(groupsIndex, rulesIndex)
+        XCTAssertEqual(topKeys.last, "rules")
+    }
+
+    func testCaseInsensitiveKeyConflictKeepsVariantForAuthoritativeDetection() throws {
+        let originalOverride = ConfigRenderer.scriptRunnerURLOverride
+        defer { ConfigRenderer.scriptRunnerURLOverride = originalOverride }
+        ConfigRenderer.scriptRunnerURLOverride = { nil }
+        try withEnvironment("CLASH_VERGE_ALLOW_INPROCESS_SCRIPT", value: "1") {
+            var clash = ClashConfig.template()
+            clash.mapping["mixed-port"] = .int(7897)
+            let rendered = try ConfigRenderer.render(RuntimeRenderInput(
+                profileConfig: try parseYAML("mixed-port: 7897\n"),
+                profileName: "Case",
+                profileScript: "function main(config) { config['MiXeD-PoRt'] = 2080; config.mode = 'global'; return config; }",
+                clashConfig: clash,
+                verge: VergeConfig()
+            ))
+            XCTAssertEqual(rendered.config["mixed-port"]?.intValue, 7897)
+            XCTAssertEqual(rendered.config["mode"]?.stringValue, "rule")
+            XCTAssertTrue(rendered.discardedKeys.contains("mixed-port"))
+            XCTAssertTrue(rendered.discardedKeys.contains("mode"))
+        }
+    }
+
+    func testTunDNSPolicyForDisabledProfileFakeIPDefaultAndRedirHost() throws {
+        var verge = VergeConfig()
+        verge.enableTunMode = true
+
+        let fakeIP = try parseYAML("proxies: []\ndns:\n  enable: false\n  enhanced-mode: fake-ip\n")
+        let fakeRendered = try ConfigRenderer.render(RuntimeRenderInput(
+            profileConfig: fakeIP,
+            profileName: "TunFake",
+            clashConfig: ClashConfig.template(),
+            verge: verge
+        ))
+        let fakeDNS = try XCTUnwrap(fakeRendered.config.objectValue?["dns"]?.objectValue)
+        XCTAssertEqual(fakeDNS["enable"]?.boolValue, true)
+        XCTAssertEqual(fakeDNS["enhanced-mode"]?.stringValue, "fake-ip")
+        XCTAssertEqual(fakeDNS["listen"]?.stringValue, "127.0.0.1:10553")
+        XCTAssertEqual(fakeRendered.managedTUNDNSPort(), 10553)
+        XCTAssertEqual(fakeRendered.managedTUNDNSPort(expectedPort: 10553), 10553)
+        XCTAssertNil(fakeRendered.managedTUNDNSPort(expectedPort: 10554))
+
+        // dns.enable:false without enhanced-mode uses the TUN default fake-ip mode.
+        let defaultMode = try parseYAML("proxies: []\ndns:\n  enable: false\n")
+        let defaultRendered = try ConfigRenderer.render(RuntimeRenderInput(
+            profileConfig: defaultMode,
+            profileName: "TunDefault",
+            clashConfig: ClashConfig.template(),
+            verge: verge
+        ))
+        let defaultDNS = try XCTUnwrap(defaultRendered.config.objectValue?["dns"]?.objectValue)
+        XCTAssertEqual(defaultDNS["enable"]?.boolValue, true)
+        XCTAssertEqual(defaultDNS["enhanced-mode"]?.stringValue, "fake-ip")
+        XCTAssertEqual(defaultDNS["listen"]?.stringValue, "127.0.0.1:10553")
+        XCTAssertEqual(defaultRendered.managedTUNDNSPort(), 10553)
+
+        // Explicit non-fake-ip mode with enable:false disables DNS hijack.
+        let redirHost = try parseYAML("proxies: []\ndns:\n  enable: false\n  enhanced-mode: redir-host\n")
+        let redirRendered = try ConfigRenderer.render(RuntimeRenderInput(
+            profileConfig: redirHost,
+            profileName: "TunRedir",
+            clashConfig: ClashConfig.template(),
+            verge: verge
+        ))
+        let redirDNS = try XCTUnwrap(redirRendered.config.objectValue?["dns"]?.objectValue)
+        XCTAssertEqual(redirDNS["enable"]?.boolValue, false)
+        XCTAssertEqual(redirDNS["enhanced-mode"]?.stringValue, "redir-host")
+        XCTAssertNil(redirDNS["listen"])
+        XCTAssertNil(redirRendered.managedTUNDNSPort())
+
+        // Missing dns block under TUN defaults to fake-ip with a managed listener.
+        let noDNS = try ConfigRenderer.render(RuntimeRenderInput(
+            profileConfig: try parseYAML("proxies: []\n"),
+            profileName: "TunNoDNS",
+            clashConfig: ClashConfig.template(),
+            verge: verge
+        ))
+        XCTAssertEqual(noDNS.config.objectValue?["dns"]?.objectValue?["enable"]?.boolValue, true)
+        XCTAssertEqual(noDNS.config.objectValue?["dns"]?.objectValue?["listen"]?.stringValue, "127.0.0.1:10553")
+        XCTAssertEqual(noDNS.managedTUNDNSPort(), 10553)
+    }
+
+    func testTunDNSMergeScriptEnableAndAuthoritativeProtection() throws {
+        var verge = VergeConfig()
+        verge.enableTunMode = true
+        let disabledProfile = try parseYAML("proxies: []\ndns:\n  enable: false\n  enhanced-mode: redir-host\n")
+
+        // Merge enables DNS -> TUN adds the loopback listener.
+        let mergeRendered = try ConfigRenderer.render(RuntimeRenderInput(
+            profileConfig: disabledProfile,
+            profileName: "MergeDNS",
+            profileMerge: try parseYAML("dns:\n  enable: true\n  enhanced-mode: fake-ip\n"),
+            clashConfig: ClashConfig.template(),
+            verge: verge
+        ))
+        let mergeDNS = try XCTUnwrap(mergeRendered.config.objectValue?["dns"]?.objectValue)
+        XCTAssertEqual(mergeDNS["enable"]?.boolValue, true)
+        XCTAssertEqual(mergeDNS["enhanced-mode"]?.stringValue, "fake-ip")
+        XCTAssertEqual(mergeDNS["listen"]?.stringValue, "127.0.0.1:10553")
+        XCTAssertEqual(mergeRendered.managedTUNDNSPort(), 10553)
+
+        // Script enables DNS -> same managed listener.
+        let scriptRendered = try ConfigRenderer.render(RuntimeRenderInput(
+            profileConfig: disabledProfile,
+            profileName: "ScriptDNS",
+            profileScript: "function main(config) { config.dns.enable = true; return config; }",
+            clashConfig: ClashConfig.template(),
+            verge: verge
+        ))
+        let scriptDNS = try XCTUnwrap(scriptRendered.config.objectValue?["dns"]?.objectValue)
+        XCTAssertEqual(scriptDNS["enable"]?.boolValue, true)
+        XCTAssertEqual(scriptDNS["listen"]?.stringValue, "127.0.0.1:10553")
+        XCTAssertEqual(scriptRendered.managedTUNDNSPort(), 10553)
+
+        // A later script cannot disable DNS or redirect the listener once enabled by merge.
+        let protectedAfterMerge = try ConfigRenderer.render(RuntimeRenderInput(
+            profileConfig: disabledProfile,
+            profileName: "ProtectAfterMerge",
+            profileMerge: try parseYAML("dns:\n  enable: true\n"),
+            profileScript: "function main(config) { config.dns.enable = false; config.dns.listen = '1.1.1.1:53'; return config; }",
+            clashConfig: ClashConfig.template(),
+            verge: verge
+        ))
+        let protectedDNS = try XCTUnwrap(protectedAfterMerge.config.objectValue?["dns"]?.objectValue)
+        XCTAssertEqual(protectedDNS["enable"]?.boolValue, true)
+        XCTAssertEqual(protectedDNS["listen"]?.stringValue, "127.0.0.1:10553")
+        XCTAssertEqual(protectedAfterMerge.managedTUNDNSPort(), 10553)
+        XCTAssertTrue(protectedAfterMerge.discardedKeys.contains("dns.enable"))
+        XCTAssertTrue(protectedAfterMerge.discardedKeys.contains("dns.listen"))
+
+        // Enabled TUN DNS is authoritative against script tampering.
+        let protectedFakeIP = try ConfigRenderer.render(RuntimeRenderInput(
+            profileConfig: try parseYAML("proxies: []\ndns:\n  enable: true\n  enhanced-mode: fake-ip\n"),
+            profileName: "ProtectFake",
+            profileScript: "function main(config) { config.dns.enable = false; config.dns.listen = '0.0.0.0:53'; return config; }",
+            clashConfig: ClashConfig.template(),
+            verge: verge
+        ))
+        XCTAssertEqual(protectedFakeIP.config.objectValue?["dns"]?.objectValue?["enable"]?.boolValue, true)
+        XCTAssertEqual(protectedFakeIP.config.objectValue?["dns"]?.objectValue?["listen"]?.stringValue, "127.0.0.1:10553")
+        XCTAssertTrue(protectedFakeIP.discardedKeys.contains("dns.enable"))
+        XCTAssertTrue(protectedFakeIP.discardedKeys.contains("dns.listen"))
+        XCTAssertEqual(protectedFakeIP.managedTUNDNSPort(), 10553)
+
+        // A disabled profile cannot be given a listener without enabling DNS.
+        let listenOnly = try ConfigRenderer.render(RuntimeRenderInput(
+            profileConfig: disabledProfile,
+            profileName: "ListenOnly",
+            profileScript: "function main(config) { config.dns.listen = '0.0.0.0:53'; return config; }",
+            clashConfig: ClashConfig.template(),
+            verge: verge
+        ))
+        XCTAssertEqual(listenOnly.config.objectValue?["dns"]?.objectValue?["enable"]?.boolValue, false)
+        XCTAssertNil(listenOnly.config.objectValue?["dns"]?.objectValue?["listen"])
+        XCTAssertNil(listenOnly.managedTUNDNSPort())
+        XCTAssertTrue(listenOnly.discardedKeys.contains("dns.listen"))
+    }
+
+    func testAuthoritativeFieldsRestoredAfterEachStage() throws {
+        var verge = VergeConfig()
+        verge.enableTunMode = true
+        let globalScript = """
+        function main(config) {
+          delete config.tun;
+          config['mixed-port'] = 2080;
+          config.dns.listen = '1.1.1.1:53';
+          return config;
+        }
+        """
+        let profileScript = """
+        function main(config) {
+          config.seen_mixed_port = config['mixed-port'];
+          config.seen_tun_enable = config.tun && config.tun.enable;
+          config.seen_dns_listen = config.dns && config.dns.listen;
+          return config;
+        }
+        """
+        let rendered = try ConfigRenderer.render(RuntimeRenderInput(
+            profileConfig: try parseYAML("proxies: []\ndns:\n  enable: true\n  enhanced-mode: fake-ip\n"),
+            profileName: "Stages",
+            globalScript: globalScript,
+            profileScript: profileScript,
+            clashConfig: ClashConfig.template(),
+            verge: verge
+        ))
+        let config = try XCTUnwrap(rendered.config.objectValue)
+        XCTAssertEqual(config["mixed-port"]?.intValue, 7897)
+        XCTAssertEqual(config["tun"], .object(["enable": .bool(false)]))
+        XCTAssertEqual(config["dns"]?.objectValue?["listen"]?.stringValue, "127.0.0.1:10553")
+        // The profile script must observe the restored authoritative values.
+        XCTAssertEqual(config["seen_mixed_port"]?.intValue, 7897)
+        XCTAssertEqual(config["seen_tun_enable"]?.boolValue, false)
+        XCTAssertEqual(config["seen_dns_listen"]?.stringValue, "127.0.0.1:10553")
+        XCTAssertTrue(rendered.discardedKeys.contains("mixed-port"))
+        XCTAssertTrue(rendered.discardedKeys.contains("tun.enable"))
+        XCTAssertTrue(rendered.discardedKeys.contains("dns.listen"))
+        XCTAssertEqual(rendered.discardedKeys.filter { $0 == "mixed-port" }.count, 1)
+        let globalLogs = rendered.scriptLogs["global"] ?? []
+        XCTAssertTrue(globalLogs.contains { $0.level == "warn" && $0.message.contains("`mixed-port` is managed by Settings") })
+        XCTAssertTrue(globalLogs.contains { $0.level == "warn" && $0.message.contains("`tun.enable` is managed by Settings") })
+    }
+
+    func testDNSOverrideStaysEnabledAndClearsConfirmationWhenProviderFieldsDisappear() throws {
+        let original = try parseYAML("dns:\n  nameserver-policy:\n    a.example: 1.1.1.1\n")
+        let emptied = try parseYAML("dns:\n  nameserver: [9.9.9.9]\n")
+        let source = try XCTUnwrap(VergeConfig.dnsOverrideSource(profileUID: "p1", profileConfig: original))
+        var verge = VergeConfig()
+        verge.setDNSOverride(enabled: true, profileUID: "p1", confirmation: source)
+        XCTAssertTrue(verge.authorizesDNSOverride(profileUID: "p1", profileConfig: emptied))
+        XCTAssertTrue(verge.effectiveDNSOverrideEnabled(for: "p1", profileConfig: emptied))
+        XCTAssertTrue(verge.reconcileDNSOverride(profileUID: "p1", profileConfig: emptied))
+        XCTAssertTrue(verge.dnsOverrideEnabled(for: "p1"))
+        XCTAssertNil(verge.dnsConfirmation(for: "p1"))
+
+        let dnsConfig = try parseYAML("dns:\n  nameserver: [8.8.8.8]\n")
+        let rendered = try ConfigRenderer.render(RuntimeRenderInput(
+            profileConfig: emptied,
+            profileName: "DNSNoProvider",
+            clashConfig: ClashConfig.template(),
+            verge: verge,
+            profileUID: "p1",
+            dnsConfig: dnsConfig,
+            dnsOverrideEnabled: true
+        ))
+        XCTAssertEqual(rendered.config["dns"]?.objectValue?["nameserver"]?.arrayValue?.compactMap(\.stringValue), ["8.8.8.8"])
+
+        // Restoring provider fields requires a fresh confirmation.
+        XCTAssertFalse(verge.authorizesDNSOverride(profileUID: "p1", profileConfig: original))
+        XCTAssertFalse(verge.effectiveDNSOverrideEnabled(for: "p1", profileConfig: original))
+        XCTAssertFalse(verge.reconcileDNSOverride(profileUID: "p1", profileConfig: original))
+        XCTAssertFalse(verge.dnsOverrideEnabled(for: "p1"))
+        XCTAssertNil(verge.dnsConfirmation(for: "p1"))
+
+        // Confirming with no provider fields enables DNS override and clears stale confirmation.
+        var noSource = VergeConfig()
+        noSource.profileDnsSettings["p2"] = false
+        noSource.profileDnsConfirmations["p2"] = "stale"
+        XCTAssertNil(noSource.confirmDNSOverride(profileUID: "p2", profileConfig: emptied))
+        XCTAssertTrue(noSource.dnsOverrideEnabled(for: "p2"))
+        XCTAssertNil(noSource.dnsConfirmation(for: "p2"))
+
+        // Reconcile with stale confirmation + no provider fields keeps enabled and clears confirmation.
+        var stale = VergeConfig()
+        stale.profileDnsSettings["p3"] = true
+        stale.profileDnsConfirmations["p3"] = "stale"
+        XCTAssertTrue(stale.reconcileDNSOverride(profileUID: "p3", profileConfig: emptied))
+        XCTAssertTrue(stale.dnsOverrideEnabled(for: "p3"))
+        XCTAssertNil(stale.dnsConfirmation(for: "p3"))
+
+        // All-empty provider fields count as no provider DNS fields.
+        let emptyFields = try parseYAML("dns:\n  nameserver-policy: {}\n  proxy-server-nameserver: []\n  proxy-server-nameserver-policy: '  '\n")
+        XCTAssertNil(VergeConfig.dnsOverrideSource(profileUID: "p1", profileConfig: emptyFields))
+        XCTAssertTrue(stale.authorizesDNSOverride(profileUID: "p3", profileConfig: emptyFields))
+        XCTAssertTrue(stale.reconcileDNSOverride(profileUID: "p3", profileConfig: emptyFields))
+        XCTAssertTrue(stale.dnsOverrideEnabled(for: "p3"))
+        XCTAssertNil(stale.dnsConfirmation(for: "p3"))
+
+        verge.confirmDNSOverride(profileUID: "p1", profileConfig: original)
+        XCTAssertTrue(verge.dnsOverrideEnabled(for: "p1"))
+        XCTAssertEqual(verge.dnsConfirmation(for: "p1"), source)
+        XCTAssertTrue(verge.authorizesDNSOverride(profileUID: "p1", profileConfig: original))
+    }
+
 }

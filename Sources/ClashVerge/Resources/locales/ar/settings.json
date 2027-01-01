@@ -24,30 +24,19 @@
       },
       "notifications": {
         "tunMode": {
-          "autoDisabled": "TUN Mode was disabled because the Network Extension is unavailable",
-          "autoDisableFailed": "Failed to disable TUN Mode automatically"
+          "autoDisabled": "تم تعطيل وضع TUN تلقائيًا لأن امتداد الشبكة غير متاح أو لم تتم الموافقة عليه"
         }
       }
     },
     "proxyControl": {
       "tooltips": {
         "systemProxy": "عند التمكين، سيتم تعديل إعدادات الوكيل في نظام التشغيل. إذا فشل التمكين، فقم بتعديل إعدادات الوكيل في النظام يدويًا.",
-        "tunMode": "TUN (Network Extension) mode: transparently captures system TCP/UDP/DNS traffic through a macOS system extension, without a root helper or mihomo TUN device.",
-        "tunUnavailable": "TUN mode needs the Clash Verge Network Extension approved in System Settings → General → Login Items & Extensions → Network Extensions."
-      },
-      "actions": {
-        "installService": "تثبيت الخدمة ",
-        "uninstallService": "Uninstall Service",
-        "switchToServiceMode": "التبديل إلى وضع الخدمة"
+        "tunMode": "وضع TUN (Network Extension): يمرر حركة TCP وUDP وDNS بشكل شفاف عبر امتداد نظام macOS، دون الحاجة إلى مساعد root أو جهاز TUN خاص بـ mihomo.",
+        "tunUnavailable": "لا يمكن تفعيل وضع TUN ووكيل النظام في الوقت نفسه. أوقف الآخر أولًا؛ يتطلب وضع TUN أيضًا بنية موقّعة والموافقة على امتداد الشبكة في إعدادات النظام ← عام ← عناصر تسجيل الدخول والإضافات ← امتدادات الشبكة."
       },
       "fields": {
         "systemProxy": "وكيل النظام",
         "tunMode": "وضع TUN"
-      },
-      "messages": {
-        "installedCheckProxy": "تم تثبيت الخدمة والنواة تعمل من خلالها. تحقّق من مفتاح وكيل النظام وأعد التغيير إن لم يُطبَّق.",
-        "installedCoreNotOnService": "تم تثبيت الخدمة، لكن النواة لا تعمل من خلالها. تحقّق من النواة ثم أعد المحاولة.",
-        "installedProxyRestored": "تم تثبيت الخدمة، وتعمل النواة من خلالها، وتم تطبيق تغيير وكيل النظام الخاص بك."
       }
     },
     "externalController": {
@@ -244,8 +233,6 @@
           "proxyGroupsDisplayMode": "Proxy Groups Display Mode",
           "showOutboundModesInline": "Show Outbound Modes Inline",
           "commonTrayIcon": "أيقونة شريط مهام عامة",
-          "systemProxyTrayIcon": "أيقونة شريط المهام لوكيل النظام",
-          "tunTrayIcon": "أيقونة شريط المهام لـ TUN",
           "enableTrayIcon": "Enable Tray Icon",
           "enableTraySpeed": "تفعيل سرعة التراي",
           "pauseRenderTrafficStatsOnBlur": "إيقاف عرض إحصاءات حركة المرور مؤقتًا عند فقدان التركيز"
@@ -281,8 +268,7 @@
       "fields": {
         "mixed": "منفذ مختلط",
         "socks": "منفذ SOCKS",
-        "http": "منفذ HTTP(S)",
-        "redir": "منفذ إعادة التوجيه"
+        "http": "منفذ HTTP(S)"
       },
       "actions": {
         "random": "منفذ عشوائي"
@@ -460,34 +446,15 @@
       }
     },
     "sysproxy": {
-      "title": "إعداد وكيل النظام",
       "fieldsets": {
         "currentStatus": "الوكيل الحالي للنظام"
       },
       "fields": {
-        "enableStatus": "حالة التمكين:",
         "serverAddr": "عنوان الخادم:",
-        "pacUrl": "رابط PAC:",
-        "proxyHost": "مضيف الوكيل",
-        "usePacMode": "استخدام وضع PAC",
-        "proxyGuard": "حماية الوكيل",
-        "guardDuration": "مدة الحماية",
-        "alwaysUseDefaultBypass": "استخدام التخطي الافتراضي دائمًا",
-        "enableBypassCheck": "التحقق من تنسيق تجاوز الوكيل",
-        "proxyBypass": "إعدادات تخطي الوكيل:",
-        "bypass": "تخطي:",
-        "pacScriptContent": "محتوى سكريبت PAC"
-      },
-      "tooltips": {
-        "proxyGuard": "عند التمكين، يمنع برامج أخرى من تعديل إعدادات وكيل النظام"
+        "proxyBypass": "إعدادات تخطي الوكيل:"
       },
       "messages": {
-        "durationTooShort": "لا يمكن أن تقل مدة خادم الوكيل عن ثانية واحدة",
-        "invalidBypass": "تنسيق التخطي غير صالح",
         "invalidProxyHost": "تنسيق مضيف الوكيل غير صالح"
-      },
-      "actions": {
-        "editPac": "تعديل PAC"
       }
     },
     "tailscale": {
@@ -529,7 +496,6 @@
       "routes": "Additional device or subnet CIDRs",
       "acceptRoutes": "Accept advertised subnet routes for the listed destinations",
       "mode": "Private routing requires Rule mode. Global and Direct skip these rules.",
-      "tunHint": "Only traffic captured by Mihomo is routed. Enable TUN for apps and private addresses that bypass the system proxy. If this installs the service, save here again to sign in.",
       "conflict": "These ranges overlap local interfaces. Check for another VPN or the Tailscale app before continuing.",
       "override": "Use these routes",
       "starting": "Configuration saved. Starting Tailscale…",
@@ -539,29 +505,6 @@
       "approval": "Waiting for device approval by the network administrator.",
       "authorized": "Signed in. Waiting for Tailscale to finish connecting.",
       "unknown": "Connection unconfirmed. Check the core logs and test a device on your network."
-    },
-    "tun": {
-      "title": "وضع TUN",
-      "fields": {
-        "stack": "مكدس TUN",
-        "device": "Device Name",
-        "autoRoute": "توجيه تلقائي",
-        "routeExcludeAddress": "عناوين مستثناة من التوجيه",
-        "strictRoute": "توجيه صارم",
-        "autoDetectInterface": "الكشف التلقائي عن الواجهة",
-        "dnsHijack": "اختطاف DNS",
-        "dnsMode": "وضع DNS",
-        "mtu": "وحدة الإرسال القصوى"
-      },
-      "tooltips": {
-        "dnsHijack": "Please use , to separate multiple DNS servers",
-        "dnsMode": "على macOS، يستخدم Auto وضع native عند تفعيل Fake-IP DNS؛ يتطلب hijack تفعيل توجيه صارم على Windows أو Auto Redirect على Linux"
-      },
-      "messages": {
-        "applied": "تم تطبيق الإعدادات",
-        "invalidRouteExcludeAddress": "يرجى إدخال نطاق CIDR صالح",
-        "routeExcludeAddressHint": "يتم دعم CIDR لـ IPv4/IPv6 فقط، مثل 192.168.0.0/16 أو fd00::/8"
-      }
     },
     "dns": {
       "dialog": {
@@ -692,7 +635,6 @@
         "global": "الوضع العالمي",
         "openOrCloseDashboard": "فتح/إغلاق لوحة التحكم",
         "toggleSystemProxy": "تفعيل/تعطيل وكيل النظام",
-        "toggleTunMode": "تفعيل/تعطيل وضع TUN",
         "entryLightweightMode": "Entry Lightweight Mode",
         "direct": "الوضع المباشر",
         "reactivateProfiles": "إعادة تنشيط الملفات الشخصية"
@@ -713,23 +655,11 @@
         "modeUpdateFailed": "تعذّر تغيير وضع الوكيل",
         "restartFailed": "تعذّر إعادة تشغيل النواة",
         "startFailed": "تعذّر تشغيل النواة",
-        "serviceCoreStopped": "توقفت النواة التي تشغّلها الخدمة بشكل غير متوقع",
         "stopFailed": "تعذّر إيقاف النواة"
       },
-      "clashService": {
-        "installFailed": "تعذّر تثبيت الخدمة",
-        "uninstallFailed": "تعذّر إلغاء تثبيت الخدمة",
-        "reinstallFailed": "تعذّر إعادة تثبيت الخدمة",
-        "repairFailed": "تعذّر إصلاح الخدمة",
-        "sidecarFailed": "تعذّر المتابعة باستخدام Sidecar",
-        "coreAlreadyRunning": "تعذّر بدء النواة: توجد عملية نواة قيد التشغيل بالفعل. أغلق التطبيق المعني أو أنهِ العملية المتبقية، ثم أعد المحاولة. إذا استمرت المشكلة، فأعد تشغيل الكمبيوتر."
-      },
       "sysproxy": {
-        "privilegeRequired": "تعذّر ضبط وكيل النظام: رفض macOS التغيير لعدم كفاية الصلاحيات. ثبّت خدمة Clash Verge؛ وإن كنت مسؤولًا فيمكنك أيضًا إيقاف اشتراط كلمة سر المسؤول للإعدادات على مستوى النظام من الخيارات المتقدمة في إعدادات النظام ← الخصوصية والأمان.",
         "directFallback": "تعذّر ضبط وكيل النظام؛ تمت إعادة حركة البيانات إلى اتصال مباشر.",
-        "guardStopped": "توقف حارس وكيل النظام بعد عدة إخفاقات متتالية. لم يعد وكيل النظام يُحفَظ تلقائيًا.",
-        "sidecarWhileServiceReady": "تعذّر ضبط وكيل النظام: خدمة Clash Verge جاهزة لكن النواة ما زالت تعمل بوضع Sidecar. أعد تشغيل النواة للتبديل إلى وضع الخدمة.",
-        "coreNotReady": "تعذّر تفعيل وكيل النظام لأن النواة لا تعمل. شغّل النواة (أو ثبّت/أصلح خدمة Clash Verge) ثم أعد المحاولة."
+        "coreNotReady": "تعذّر تفعيل وكيل النظام لأن النواة غير جاهزة. انتظر لحظة وأعد المحاولة أو تحقق من إعدادات النواة."
       }
     },
     "notifications": {
@@ -742,14 +672,6 @@
         "coreFallback": "لم تعد Mihomo Alpha مضمّنة في التطبيق، لذلك تم الرجوع إلى نواة Mihomo. اخترها مجددًا من إعدادات نواة Clash لتنزيلها.",
         "geoDataUpdated": "تم تحديث البيانات الجغرافية"
       },
-      "clashService": {
-        "appDataNotOwned": "رفضت الخدمة تشغيل النواة لأن مالك مجلد بيانات التطبيق على القرص ليس حسابك (يحدث غالبًا عندما يكون مجلد المنزل على محرك أقراص خارجي). لن يؤدي إصلاح الخدمة إلى حل المشكلة. شغّل هذا الأمر في الطرفية، ثم أعد تشغيل التطبيق:",
-        "installSuccess": "تم تثبيت الخدمة بنجاح",
-        "permissionWritableReason": "يمكن للحسابات العادية تعديل ملفات النواة أو أحد المجلدات الأصلية، لذا رفضت الخدمة تشغيل النواة بصلاحيات مرتفعة.",
-        "permissionRejectedReason": "تعذّر على الخدمة التأكد من أن ملفات النواة ومجلداتها آمنة للتشغيل بصلاحيات مرتفعة.",
-        "sidecarFallback": "تعذّر على الخدمة تشغيل النواة. تم التبديل إلى وضع Sidecar؛ ولا تزال الخدمة غير متاحة.",
-        "uninstallSuccess": "تم إلغاء تثبيت الخدمة بنجاح"
-      },
       "updater": {
         "withClashProxySuccess": "Update with Clash proxy successfully",
         "withClashProxyFailed": "Update failed even with Clash proxy"
@@ -760,10 +682,6 @@
     "clash": {
       "stopping": "Stopping Core...",
       "restarting": "Restarting Core..."
-    },
-    "clashService": {
-      "installing": "جاري تثبيت الخدمة...",
-      "uninstalling": "Uninstalling Service..."
     }
   },
   "search": {

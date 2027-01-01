@@ -31,13 +31,12 @@
       "status": {
         "systemProxyEnabled": "Sistem vekil'i etkinleştirildi, uygulamalarınız vekil üzerinden ağa erişecek",
         "systemProxyDisabled": "Sistem vekil'i devre dışı, çoğu kullanıcı için bu seçeneği açmanız önerilir",
-        "tunModeServiceRequired": "TUN modu hizmet modu gerektirir, lütfen önce hizmeti kurun",
-        "tunModeEnabled": "TUN modu etkinleştirildi, uygulamalar sanal ağ kartı üzerinden ağa erişecek",
-        "tunModeDisabled": "TUN modu devre dışı, özel uygulamalar için uygundur"
+        "tunModeEnabled": "TUN modu etkin",
+        "tunModeDisabled": "TUN modu devre dışı"
       },
       "tooltips": {
         "systemProxy": "İşletim sisteminin vekil ayarlarını değiştirmek için etkinleştirin. Etkinleştirme başarısız olursa, işletim sisteminin proxy ayarlarını manuel olarak değiştirin",
-        "tunMode": "TUN modu tüm uygulama trafiğini ele alabilir, sistem vekil ayarlarını takip etmeyen özel uygulamalar için uygundur"
+        "tunMode": "TUN modu TCP, UDP ve DNS trafiğini macOS Ağ Uzantısı üzerinden şeffaf şekilde vekillendirir"
       }
     },
     "clashInfo": {
@@ -64,10 +63,7 @@
       },
       "badges": {
         "notRunning": "Çekirdek çalışmıyor",
-        "adminMode": "Yönetici Modu",
-        "serviceMode": "Hizmet Modu",
-        "sidecarMode": "Kullanıcı Modu",
-        "adminServiceMode": "Yönetici + Hizmet Modu"
+        "sidecarMode": "Kullanıcı Modu"
       }
     },
     "ipInfo": {

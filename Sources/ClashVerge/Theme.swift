@@ -2,6 +2,10 @@ import AppKit
 import SwiftUI
 import ClashVergeCore
 
+private func isHighContrastAppearance(_ appearance: NSAppearance) -> Bool {
+    appearance.name == .accessibilityHighContrastDarkAqua || appearance.name == .accessibilityHighContrastAqua
+}
+
 extension Color {
     init?(hex: String) {
         var value = hex.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -13,10 +17,21 @@ extension Color {
         self.init(.sRGB, red: red, green: green, blue: blue, opacity: 1)
     }
 
-    static func adaptive(light: UInt32, dark: UInt32, alpha: CGFloat = 1) -> Color {
+    static func adaptive(
+        light: UInt32,
+        dark: UInt32,
+        highContrastLight: UInt32? = nil,
+        highContrastDark: UInt32? = nil,
+        alpha: CGFloat = 1
+    ) -> Color {
         Color(nsColor: NSColor(name: nil) { appearance in
             let isDark = appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-            let hex = isDark ? dark : light
+            let hex: UInt32
+            if isHighContrastAppearance(appearance) {
+                hex = isDark ? (highContrastDark ?? dark) : (highContrastLight ?? light)
+            } else {
+                hex = isDark ? dark : light
+            }
             let r = CGFloat((hex >> 16) & 0xFF) / 255
             let g = CGFloat((hex >> 8) & 0xFF) / 255
             let b = CGFloat(hex & 0xFF) / 255
@@ -29,25 +44,52 @@ extension Color {
     static let vergeCardHover = Color.adaptive(light: 0xF8F9FB, dark: 0x25282E)
     static let vergeInset = Color.adaptive(light: 0xF0F2F5, dark: 0x17191D)
     static let vergeSidebar = Color.adaptive(light: 0xECEEF2, dark: 0x1A1C20)
-    static var vergeAccent: Color { AccentColorResolver.currentColor }
-    static let vergeSuccess = Color.adaptive(light: 0x1E9E55, dark: 0x3ACB74)
-    static let vergeWarning = Color.adaptive(light: 0xC77A0A, dark: 0xF3B341)
-    static let vergeDanger = Color.adaptive(light: 0xD13B3B, dark: 0xF06A6A)
-    static let vergePurple = Color.adaptive(light: 0x7455D6, dark: 0xA58BFF)
-    static let vergeTeal = Color.adaptive(light: 0x0E8F94, dark: 0x3CC7CC)
+    static var vergeAccent: Color { AccentColorResolver.currentColor ?? AccentColorResolver.defaultColor }
+    static let vergeSuccess = Color.adaptive(
+        light: 0x1E9E55, dark: 0x3ACB74,
+        highContrastLight: 0x0F7A3D, highContrastDark: 0x5CE68F
+    )
+    static let vergeWarning = Color.adaptive(
+        light: 0xC77A0A, dark: 0xF3B341,
+        highContrastLight: 0x945800, highContrastDark: 0xFFC857
+    )
+    static let vergeDanger = Color.adaptive(
+        light: 0xD13B3B, dark: 0xF06A6A,
+        highContrastLight: 0xA61F1F, highContrastDark: 0xFF8A8A
+    )
+    static let vergePurple = Color.adaptive(
+        light: 0x7455D6, dark: 0xA58BFF,
+        highContrastLight: 0x5433B5, highContrastDark: 0xBCA6FF
+    )
+    static let vergeTeal = Color.adaptive(
+        light: 0x0E8F94, dark: 0x3CC7CC,
+        highContrastLight: 0x006E72, highContrastDark: 0x5FE0E4
+    )
 
     static let vergeBorder = Color(nsColor: NSColor(name: nil) { appearance in
         let isDark = appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+        let highContrast = isHighContrastAppearance(appearance)
+        if highContrast {
+            return isDark ? NSColor(white: 1, alpha: 0.36) : NSColor(white: 0, alpha: 0.34)
+        }
         return isDark ? NSColor(white: 1, alpha: 0.085) : NSColor(white: 0, alpha: 0.075)
     })
 
     static let vergeBorderStrong = Color(nsColor: NSColor(name: nil) { appearance in
         let isDark = appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+        let highContrast = isHighContrastAppearance(appearance)
+        if highContrast {
+            return isDark ? NSColor(white: 1, alpha: 0.55) : NSColor(white: 0, alpha: 0.52)
+        }
         return isDark ? NSColor(white: 1, alpha: 0.16) : NSColor(white: 0, alpha: 0.13)
     })
 
     static let vergeFillSubtle = Color(nsColor: NSColor(name: nil) { appearance in
         let isDark = appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+        let highContrast = isHighContrastAppearance(appearance)
+        if highContrast {
+            return isDark ? NSColor(white: 1, alpha: 0.14) : NSColor(white: 0, alpha: 0.1)
+        }
         return isDark ? NSColor(white: 1, alpha: 0.055) : NSColor(white: 0, alpha: 0.04)
     })
 
@@ -56,15 +98,16 @@ extension Color {
 }
 
 enum AccentColorResolver {
-    static let defaultColor = Color(red: 0.18, green: 0.47, blue: 0.94)
-    static private(set) var currentColor: Color = defaultColor
+    /// Follow the system accent color, which also adapts to light/dark and Increase Contrast.
+    static var defaultColor: Color { Color(nsColor: .controlAccentColor) }
+    static private(set) var currentColor: Color?
 
     @MainActor
     static func apply(hex: String?) {
         if let hex, let custom = Color(hex: hex) {
             currentColor = custom
         } else {
-            currentColor = defaultColor
+            currentColor = nil
         }
     }
 
@@ -132,11 +175,39 @@ extension View {
 struct PressableButtonStyle: ButtonStyle {
     var prominent: Bool = false
     var tint: Color = .vergeAccent
+    @Environment(\.colorScheme) private var colorScheme: ColorScheme
+    @Environment(\.colorSchemeContrast) private var contrast: ColorSchemeContrast
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion: Bool
+
+    private func luminance(of color: Color) -> CGFloat {
+        let nsColor = NSColor(color)
+        let appearance = NSAppearance(named: colorScheme == .dark ? .darkAqua : .aqua)
+        var resolved: NSColor?
+        if let appearance {
+            appearance.performAsCurrentDrawingAppearance {
+                resolved = nsColor.usingColorSpace(.sRGB)
+            }
+        } else {
+            resolved = nsColor.usingColorSpace(.sRGB)
+        }
+        guard let resolved else { return 0.3 }
+        func linear(_ value: CGFloat) -> CGFloat {
+            value <= 0.04045 ? value / 12.92 : pow((value + 0.055) / 1.055, 2.4)
+        }
+        return 0.2126 * linear(resolved.redComponent)
+            + 0.7152 * linear(resolved.greenComponent)
+            + 0.0722 * linear(resolved.blueComponent)
+    }
+
+    private var prominentForeground: Color {
+        // Pick black or white text so prominent buttons stay readable with light accent colors.
+        luminance(of: tint) > 0.42 ? Color.black : Color.white
+    }
 
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .font(.system(size: 12.5, weight: .medium))
-            .foregroundStyle(prominent ? Color.white : Color.primary)
+            .foregroundStyle(prominent ? prominentForeground : Color.primary)
             .padding(.horizontal, 12)
             .frame(height: 30)
             .background(
@@ -145,11 +216,14 @@ struct PressableButtonStyle: ButtonStyle {
             )
             .overlay(
                 RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .strokeBorder(prominent ? Color.clear : Color.vergeBorder, lineWidth: 1)
+                    .strokeBorder(
+                        prominent ? (contrast == .increased ? Color.primary.opacity(0.65) : Color.clear) : Color.vergeBorder,
+                        lineWidth: 1
+                    )
             )
             .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
             .opacity(configuration.isPressed ? 0.86 : 1)
-            .animation(.easeOut(duration: 0.12), value: configuration.isPressed)
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.12), value: configuration.isPressed)
     }
 }
 

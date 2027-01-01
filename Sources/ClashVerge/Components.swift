@@ -21,6 +21,7 @@ struct PageHeader<Actions: View>: View {
             VStack(alignment: .leading, spacing: 3) {
                 Text(title)
                     .font(.system(size: 25, weight: .bold, design: .rounded))
+                    .accessibilityAddTraits(.isHeader)
                 if let subtitle, !subtitle.isEmpty {
                     Text(subtitle)
                         .font(.system(size: 12.5))
@@ -53,6 +54,7 @@ struct SectionLabel: View {
             Text(title)
                 .font(.system(size: 13, weight: .semibold))
                 .foregroundStyle(Color.primary.opacity(0.86))
+                .accessibilityAddTraits(.isHeader)
             Spacer()
             if let trailing {
                 Text(trailing)
@@ -168,15 +170,27 @@ struct SearchField: View {
     @Binding var text: String
     let placeholder: String
     var width: CGFloat? = nil
+    @FocusState private var isFocused: Bool
 
     var body: some View {
+        let resetLabel = Localization.shared.t("shared.placeholders.resetInput")
         HStack(spacing: 6) {
             Image(systemName: "magnifyingglass")
                 .font(.system(size: 12, weight: .medium))
                 .foregroundStyle(Color.vergeTextTertiary)
+                .accessibilityHidden(true)
             TextField(placeholder, text: $text)
                 .textFieldStyle(.plain)
                 .font(.system(size: 12.5))
+                .focused($isFocused)
+                .accessibilityLabel(placeholder)
+                .onExitCommand {
+                    if text.isEmpty {
+                        isFocused = false
+                    } else {
+                        text = ""
+                    }
+                }
             if !text.isEmpty {
                 Button {
                     text = ""
@@ -186,14 +200,25 @@ struct SearchField: View {
                         .foregroundStyle(Color.vergeTextTertiary)
                 }
                 .buttonStyle(.plain)
-                .help(Localization.shared.t("shared.placeholders.resetInput"))
+                .help(resetLabel)
+                .accessibilityLabel(resetLabel)
             }
         }
         .padding(.horizontal, 9)
         .frame(height: 30)
         .frame(width: width)
         .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Color.vergeFillSubtle))
-        .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(Color.vergeBorder, lineWidth: 1))
+        .overlay(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .strokeBorder(isFocused ? Color.vergeAccent : Color.vergeBorder, lineWidth: isFocused ? 2 : 1)
+        )
+        .background(
+            Button("") { isFocused = true }
+                .keyboardShortcut("f", modifiers: .command)
+                .frame(width: 0, height: 0)
+                .opacity(0)
+                .accessibilityHidden(true)
+        )
     }
 }
 
@@ -350,6 +375,7 @@ struct SheetChrome<Content: View>: View {
                 VStack(alignment: .leading, spacing: 3) {
                     Text(title)
                         .font(.system(size: 17, weight: .semibold))
+                        .accessibilityAddTraits(.isHeader)
                     if let subtitle, !subtitle.isEmpty {
                         Text(subtitle)
                             .font(.system(size: 12))
@@ -368,6 +394,7 @@ struct SheetChrome<Content: View>: View {
                         .background(Circle().fill(Color.vergeFillSubtle))
                 }
                 .buttonStyle(.plain)
+                .keyboardShortcut(.cancelAction)
                 .help(chromeL10n.t("native.common.close"))
                 .accessibilityLabel(chromeL10n.t("native.common.close"))
             }
@@ -390,6 +417,9 @@ struct SheetChrome<Content: View>: View {
             }
         }
         .animation(.spring(response: 0.3, dampingFraction: 0.86), value: chromeModel.toast)
+        .onExitCommand {
+            if let onClose { onClose() } else { dismiss() }
+        }
     }
 }
 
@@ -448,6 +478,7 @@ struct ErrorBanner: View {
             Image(systemName: "exclamationmark.triangle.fill")
                 .foregroundStyle(Color.vergeDanger)
                 .font(.system(size: 12))
+                .accessibilityHidden(true)
             Text(message)
                 .font(.system(size: 12))
                 .foregroundStyle(Color.primary.opacity(0.9))
@@ -457,6 +488,40 @@ struct ErrorBanner: View {
         .padding(10)
         .background(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(Color.vergeDanger.opacity(0.1)))
         .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).strokeBorder(Color.vergeDanger.opacity(0.2), lineWidth: 1))
+        .task(id: message) {
+            AccessibilityAnnouncements.announceError(message)
+        }
+    }
+}
+
+// MARK: - Accessibility announcements
+
+@MainActor
+enum AccessibilityAnnouncements {
+    private static var lastToastID: UUID?
+
+    static func announceError(_ message: String) {
+        announce(message, priority: .high)
+    }
+
+    static func announceToast(_ toast: ToastMessage) {
+        guard toast.id != lastToastID else { return }
+        lastToastID = toast.id
+        let priority: NSAccessibilityPriorityLevel = (toast.style == .error || toast.style == .warning) ? .high : .medium
+        announce(toast.message, priority: priority)
+    }
+
+    private static func announce(_ message: String, priority: NSAccessibilityPriorityLevel) {
+        let trimmed = message.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        NSAccessibility.post(
+            element: NSApp as Any,
+            notification: .announcementRequested,
+            userInfo: [
+                .announcement: trimmed,
+                .priority: NSNumber(value: priority.rawValue),
+            ]
+        )
     }
 }
 
@@ -489,6 +554,7 @@ struct ToastView: View {
                 .font(.system(size: 14, weight: .semibold))
                 .foregroundStyle(tint)
                 .padding(.top, 1)
+                .accessibilityHidden(true)
             Text(toast.message)
                 .font(.system(size: 12.5, weight: .medium))
                 .foregroundStyle(Color.primary)
@@ -507,6 +573,9 @@ struct ToastView: View {
                 .strokeBorder(tint.opacity(0.26), lineWidth: 1)
         )
         .vergeShadow()
+        .task(id: toast.id) {
+            AccessibilityAnnouncements.announceToast(toast)
+        }
     }
 }
 
@@ -573,115 +642,100 @@ struct CoreStatusDot: View {
 // MARK: - Formatting
 
 enum Format {
-    static func bytes(_ value: Int64) -> String {
-        ByteCountFormatter.string(fromByteCount: value, countStyle: .binary)
+    private static func scaledBytes(_ value: Double) -> (value: Double, unit: UnitInformationStorage) {
+        if value < 1024 { return (value, .bytes) }
+        if value < 1024 * 1024 { return (value / 1024, .kilobytes) }
+        if value < 1024 * 1024 * 1024 { return (value / (1024 * 1024), .megabytes) }
+        return (value / (1024 * 1024 * 1024), .gigabytes)
     }
 
-    static func bytes(_ value: Int) -> String {
-        bytes(Int64(value))
+    static func bytes(_ value: Int64, locale: Locale = .current) -> String {
+        value.formatted(ByteCountFormatStyle(style: .binary, spellsOutZero: false, locale: locale))
     }
 
-    static func speed(_ bytesPerSecond: Int) -> String {
+    static func bytes(_ value: Int, locale: Locale = .current) -> String {
+        bytes(Int64(value), locale: locale)
+    }
+
+    static func speed(_ bytesPerSecond: Int, locale: Locale = .current) -> String {
         let value = Double(max(0, bytesPerSecond))
-        if value < 1024 { return "\(Int(value)) B/s" }
-        let units = ["KB/s", "MB/s", "GB/s"]
-        var scaled = value / 1024
-        var index = 0
-        while scaled >= 1024, index < units.count - 1 {
-            scaled /= 1024
-            index += 1
-        }
-        return String(format: scaled >= 100 ? "%.0f %@" : scaled >= 10 ? "%.1f %@" : "%.2f %@", scaled, units[index])
+        let (scaled, unit) = scaledBytes(value)
+        let digits = unit == .bytes ? 0 : (scaled >= 100 ? 0 : scaled >= 10 ? 1 : 2)
+        let text = Measurement(value: scaled, unit: unit).formatted(
+            .measurement(width: .abbreviated, usage: .asProvided, numberFormatStyle: .number.precision(.fractionLength(digits)))
+                .locale(locale)
+        )
+        return "\(text)/s"
     }
 
-    static func menuBarSpeed(_ bytesPerSecond: Int) -> String {
+    static func menuBarSpeed(_ bytesPerSecond: Int, locale: Locale = .current) -> String {
         let value = Double(max(0, bytesPerSecond))
-        if value < 1024 { return "\(Int(value))B" }
-        let kb = value / 1024
-        if kb < 1024 { return String(format: kb >= 100 ? "%.0fK" : "%.1fK", kb) }
-        let mb = kb / 1024
-        return String(format: mb >= 100 ? "%.0fM" : "%.1fM", mb)
+        let (scaled, unit) = scaledBytes(value)
+        let digits = unit == .bytes ? 0 : (scaled >= 100 ? 0 : 1)
+        return Measurement(value: scaled, unit: unit).formatted(
+            .measurement(width: .narrow, usage: .asProvided, numberFormatStyle: .number.precision(.fractionLength(digits)))
+                .locale(locale)
+        )
     }
 
-    static func memory(_ bytes: UInt64) -> String {
+    static func memory(_ bytes: UInt64, locale: Locale = .current) -> String {
         let mb = Double(bytes) / (1024 * 1024)
-        if mb >= 1024 { return String(format: "%.2f GB", mb / 1024) }
-        if mb >= 10 { return String(format: "%.1f MB", mb) }
-        return String(format: "%.2f MB", mb)
+        if mb >= 1024 {
+            return Measurement(value: mb / 1024, unit: UnitInformationStorage.gigabytes).formatted(
+                .measurement(width: .abbreviated, usage: .asProvided, numberFormatStyle: .number.precision(.fractionLength(2)))
+                    .locale(locale)
+            )
+        }
+        let digits = mb >= 10 ? 1 : 2
+        return Measurement(value: mb, unit: UnitInformationStorage.megabytes).formatted(
+            .measurement(width: .abbreviated, usage: .asProvided, numberFormatStyle: .number.precision(.fractionLength(digits)))
+                .locale(locale)
+        )
     }
 
-    static func duration(_ seconds: TimeInterval) -> String {
-        let total = Int(max(0, seconds))
-        let days = total / 86400
-        let hours = (total % 86400) / 3600
-        let minutes = (total % 3600) / 60
-        let secs = total % 60
-        if days > 0 { return String(format: "%dd %02d:%02d", days, hours, minutes) }
-        if hours > 0 { return String(format: "%d:%02d:%02d", hours, minutes, secs) }
-        return String(format: "%02d:%02d", minutes, secs)
+    static func duration(_ seconds: TimeInterval, locale: Locale = .current) -> String {
+        let total = max(0, seconds)
+        if total >= 86400 {
+            return Duration.seconds(total).formatted(
+                .units(allowed: [.days, .hours, .minutes], width: .narrow, maximumUnitCount: 2).locale(locale)
+            )
+        }
+        let pattern: Duration.TimeFormatStyle.Pattern = total >= 3600 ? .hourMinuteSecond : .minuteSecond
+        return Duration.seconds(total).formatted(.time(pattern: pattern).locale(locale))
     }
 
-    static func uptime(_ seconds: TimeInterval) -> String {
-        let total = Int(max(0, seconds))
-        let days = total / 86400
-        let hours = (total % 86400) / 3600
-        let minutes = (total % 3600) / 60
-        if days > 0 { return "\(days)d \(hours)h" }
-        if hours > 0 { return "\(hours)h \(minutes)m" }
-        return "\(minutes)m"
+    static func uptime(_ seconds: TimeInterval, locale: Locale = .current) -> String {
+        Duration.seconds(max(0, seconds)).formatted(
+            .units(allowed: [.days, .hours, .minutes], width: .abbreviated, maximumUnitCount: 2).locale(locale)
+        )
     }
 
-    private static let dateTimeFormatter: DateFormatter = {
-        let formatter = DateFormatter()
-        formatter.dateStyle = .medium
-        formatter.timeStyle = .short
-        return formatter
-    }()
-
-    private static let relativeFormatter: RelativeDateTimeFormatter = {
-        let formatter = RelativeDateTimeFormatter()
-        formatter.unitsStyle = .abbreviated
-        return formatter
-    }()
-
-    private static let timestampFormatter: DateFormatter = {
-        let formatter = DateFormatter()
-        formatter.dateFormat = "HH:mm:ss"
-        return formatter
-    }()
-
-    private static let logDateTimeFormatter: DateFormatter = {
-        let formatter = DateFormatter()
-        formatter.dateFormat = "MM-dd HH:mm:ss"
-        return formatter
-    }()
-
-    private static let clockFormatter: DateFormatter = {
-        let formatter = DateFormatter()
-        formatter.dateFormat = "HH:mm"
-        return formatter
-    }()
-
-    static func dateTime(_ date: Date?) -> String {
+    static func dateTime(_ date: Date?, locale: Locale = .current) -> String {
         guard let date else { return "—" }
-        return dateTimeFormatter.string(from: date)
+        return date.formatted(Date.FormatStyle(date: .abbreviated, time: .shortened, locale: locale))
     }
 
-    static func relative(_ date: Date?) -> String {
+    static func relative(_ date: Date?, locale: Locale = .current) -> String {
         guard let date else { return "—" }
-        return relativeFormatter.localizedString(for: date, relativeTo: Date())
+        return date.formatted(.relative(presentation: .named, unitsStyle: .abbreviated).locale(locale))
     }
 
-    static func timestamp(_ date: Date) -> String {
-        timestampFormatter.string(from: date)
+    static func timestamp(_ date: Date, locale: Locale = .current) -> String {
+        date.formatted(
+            .dateTime.hour(.twoDigits(amPM: .omitted)).minute(.twoDigits).second(.twoDigits).locale(locale)
+        )
     }
 
-    static func logDateTime(_ date: Date) -> String {
-        logDateTimeFormatter.string(from: date)
+    static func logDateTime(_ date: Date, locale: Locale = .current) -> String {
+        date.formatted(
+            .dateTime.month(.twoDigits).day(.twoDigits)
+                .hour(.twoDigits(amPM: .omitted)).minute(.twoDigits).second(.twoDigits)
+                .locale(locale)
+        )
     }
 
-    static func clock(_ date: Date) -> String {
-        clockFormatter.string(from: date)
+    static func clock(_ date: Date, locale: Locale = .current) -> String {
+        date.formatted(.dateTime.hour(.twoDigits(amPM: .omitted)).minute(.twoDigits).locale(locale))
     }
 }
 

@@ -56,6 +56,42 @@ open class XCTestCase: NSObject {
     open func tearDown() {}
     open func setUpWithError() throws {}
     open func tearDownWithError() throws {}
+    // Async XCTest hooks. Distinct Objective-C selectors keep the sync and async
+    // overloads separable; the generated runner calls them through xctRunSetUp /
+    // xctRunTearDown below so the correct override is always dispatched.
+    @objc(_clashVergeSetUpAsync:) open func setUp() async throws {}
+    @objc(_clashVergeTearDownAsync:) open func tearDown() async throws {}
+
+    private var teardownBlocks: [() throws -> Void] = []
+
+    open func addTeardownBlock(_ block: @escaping () throws -> Void) {
+        teardownBlocks.append(block)
+    }
+
+    private func invokeSyncSetUp() { setUp() }
+    private func invokeAsyncSetUp() async throws { try await setUp() }
+    private func invokeSyncTearDown() { tearDown() }
+    private func invokeAsyncTearDown() async throws { try await tearDown() }
+
+    /// Runs throwing, synchronous and asynchronous setUp hooks in XCTest order.
+    public func xctRunSetUp() async throws {
+        try setUpWithError()
+        invokeSyncSetUp()
+        try await invokeAsyncSetUp()
+    }
+
+    /// Always runs every tearDown hook and returns all errors thrown by them.
+    public func xctRunTearDown() async -> [Error] {
+        var errors: [Error] = []
+        for block in teardownBlocks.reversed() {
+            do { try block() } catch { errors.append(error) }
+        }
+        teardownBlocks.removeAll()
+        invokeSyncTearDown()
+        do { try await invokeAsyncTearDown() } catch { errors.append(error) }
+        do { try tearDownWithError() } catch { errors.append(error) }
+        return errors
+    }
 
     open func expectation(description: String) -> XCTestExpectation {
         XCTestExpectation(description: description)
@@ -176,7 +212,7 @@ public func XCTAssertNotEqual<T: Equatable>(_ expression1: @autoclosure () throw
 public func XCTAssertEqual<T: FloatingPoint>(_ expression1: @autoclosure () throws -> T, _ expression2: @autoclosure () throws -> T, accuracy: T, _ message: @autoclosure () -> String = "", file: StaticString = #filePath, line: UInt = #line) {
     do {
         let a = try expression1(), b = try expression2()
-        if abs(a - b) > accuracy {
+        if accuracy < T.zero || a.isNaN || b.isNaN || abs(a - b) > accuracy {
             let suffix = message().isEmpty ? "" : " - \(message())"
             FailureRecorder.shared.record("XCTAssertEqual(accuracy) failed: \(a) != \(b) ± \(accuracy)\(suffix)", file: "\(file)", line: Int(line))
         }

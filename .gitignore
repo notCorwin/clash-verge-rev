@@ -8,5 +8,6 @@ xcuserdata/
 .env
 Resources/verge-mihomo*
 Resources/mihomo*
+Resources/bin/
 bin/verge-mihomo*
 bin/mihomo*

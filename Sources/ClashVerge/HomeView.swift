@@ -5,9 +5,9 @@ import ClashVergeCore
 struct HomeView: View {
     @EnvironmentObject private var model: AppModel
     @EnvironmentObject private var l10n: Localization
+    @Environment(\.locale) private var locale
     @State private var showHomeSettings = false
     @State private var hideUpdateBanner = false
-    @State private var didRequestIP = false
 
     private var showProfileCard: Bool { model.verge.homeCards["profile"] ?? true }
     private var showCurrentProxy: Bool { model.verge.homeCards["current_proxy"] ?? true }
@@ -80,7 +80,6 @@ struct HomeView: View {
         }
         .task(id: showIP) {
             guard showIP else { return }
-            if !didRequestIP { didRequestIP = true }
             if model.ipInfo == nil { await model.refreshPublicIP() }
         }
     }
@@ -122,6 +121,8 @@ struct HomeView: View {
                     .frame(width: 24, height: 24)
             }
             .buttonStyle(.plain)
+            .help(l10n.t("native.common.close"))
+            .accessibilityLabel(l10n.t("native.common.close"))
         }
         .vergeCard(padding: 12, radius: 12)
     }
@@ -223,12 +224,12 @@ struct HomeView: View {
 
                     HStack(spacing: 14) {
                         if let updated = profile.updated {
-                            Label(Format.relative(Date(timeIntervalSince1970: TimeInterval(updated))), systemImage: "clock")
+                            Label(Format.relative(Date(timeIntervalSince1970: TimeInterval(updated)), locale: locale), systemImage: "clock")
                                 .font(.system(size: 11))
                                 .foregroundStyle(Color.vergeTextTertiary)
                         }
                         if let next = nextUpdateDate(profile) {
-                            Label("\(l10n.t("native.profiles.nextUpdate")) \(Format.relative(next))", systemImage: "calendar.badge.clock")
+                            Label("\(l10n.t("native.profiles.nextUpdate")) \(Format.relative(next, locale: locale))", systemImage: "calendar.badge.clock")
                                 .font(.system(size: 11))
                                 .foregroundStyle(Color.vergeTextTertiary)
                                 .lineLimit(1)
@@ -270,7 +271,7 @@ struct HomeView: View {
                     .font(.system(size: 11.5, weight: .medium))
                     .foregroundStyle(Color.vergeTextSecondary)
                 Spacer()
-                Text("\(Format.bytes(used)) / \(Format.bytes(extra.total))")
+                Text("\(Format.bytes(used, locale: locale)) / \(Format.bytes(extra.total, locale: locale))")
                     .font(.system(size: 11.5, weight: .medium))
                     .monospacedDigit()
             }
@@ -284,7 +285,7 @@ struct HomeView: View {
             }
             .frame(height: 6)
             HStack {
-                Text(l10n.t("native.profiles.remaining") + " " + Format.bytes(max(0, extra.total - used)))
+                Text(l10n.t("native.profiles.remaining") + " " + Format.bytes(max(0, extra.total - used), locale: locale))
                     .font(.system(size: 11))
                     .foregroundStyle(Color.vergeTextTertiary)
                 Spacer()
@@ -300,16 +301,18 @@ struct HomeView: View {
     private func expiryText(_ expire: Int) -> String {
         guard expire > 0 else { return l10n.t("native.profiles.neverExpires") }
         let date = Date(timeIntervalSince1970: TimeInterval(expire))
-        let days = Int(date.timeIntervalSinceNow / 86400)
-        if days < 0 { return l10n.t("native.profiles.expired") }
-        return "\(l10n.t("native.profiles.expires")) \(Format.dateTime(date)) · \(l10n.t("native.home.daysLeft", ["count": String(max(0, days))]))"
+        let remaining = date.timeIntervalSinceNow
+        if remaining <= 0 { return l10n.t("native.profiles.expired") }
+        // Check expiry before rounding so a sub-day remaining time never truncates to "0 days".
+        let days = max(1, Int(ceil(remaining / 86400)))
+        return "\(l10n.t("native.profiles.expires")) \(Format.dateTime(date, locale: locale)) · \(l10n.t("native.home.daysLeft", ["count": String(days)]))"
     }
 
     private func expiryColor(_ expire: Int) -> Color {
         guard expire > 0 else { return .vergeTextTertiary }
-        let days = Int(Date(timeIntervalSince1970: TimeInterval(expire)).timeIntervalSinceNow / 86400)
-        if days < 0 { return .vergeDanger }
-        if days < 7 { return .vergeWarning }
+        let remaining = Date(timeIntervalSince1970: TimeInterval(expire)).timeIntervalSinceNow
+        if remaining <= 0 { return .vergeDanger }
+        if remaining < 7 * 86400 { return .vergeWarning }
         return .vergeTextTertiary
     }
 
@@ -391,6 +394,7 @@ struct HomeView: View {
             }
             .buttonStyle(.plain)
             .help(l10n.t("layout.components.navigation.tabs.proxies"))
+            .accessibilityLabel(l10n.t("layout.components.navigation.tabs.proxies"))
         }) {
             if let info = model.currentNode {
                 HStack(spacing: 11) {
@@ -425,6 +429,7 @@ struct HomeView: View {
                             }
                             .buttonStyle(.verge())
                             .help(l10n.t("home.components.currentProxy.actions.refreshDelay"))
+                            .accessibilityLabel(Text("\(l10n.t("home.components.currentProxy.actions.refreshDelay")) \(info.node)"))
                             .disabled(model.proxyDelays[info.node]?.isTesting == true || !model.isCoreRunning)
                         }
                     }
@@ -470,7 +475,7 @@ struct HomeView: View {
             HStack(spacing: 8) {
                 miniMetric(icon: "network", title: l10n.t("home.components.traffic.metrics.activeConnections"), value: "\(model.connections.connections.count)", tint: .vergeAccent)
                 if model.verge.enableMemoryUsage {
-                    miniMetric(icon: "memorychip", title: l10n.t("home.components.traffic.metrics.memoryUsage"), value: model.memory.inUse > 0 ? Format.memory(model.memory.inUse) : "—", tint: .vergePurple)
+                    miniMetric(icon: "memorychip", title: l10n.t("home.components.traffic.metrics.memoryUsage"), value: model.memory.inUse > 0 ? Format.memory(model.memory.inUse, locale: locale) : "—", tint: .vergePurple)
                 }
                 miniMetric(icon: "list.bullet.rectangle", title: l10n.t("native.home.rulesCount"), value: "\(model.rules.count)", tint: .vergeTeal)
             }
@@ -486,7 +491,7 @@ struct HomeView: View {
                         .font(.system(size: 11.5, weight: .medium))
                         .foregroundStyle(Color.vergeTextSecondary)
                 }
-                Text(Format.speed(model.traffic.download))
+                Text(Format.speed(model.traffic.download, locale: locale))
                     .font(.system(size: 21, weight: .semibold, design: .rounded))
                     .monospacedDigit()
             }
@@ -501,7 +506,7 @@ struct HomeView: View {
                         .font(.system(size: 11.5, weight: .medium))
                         .foregroundStyle(Color.vergeTextSecondary)
                 }
-                Text(Format.speed(model.traffic.upload))
+                Text(Format.speed(model.traffic.upload, locale: locale))
                     .font(.system(size: 21, weight: .semibold, design: .rounded))
                     .monospacedDigit()
             }
@@ -553,7 +558,7 @@ struct HomeView: View {
                 AxisGridLine().foregroundStyle(Color.vergeBorder)
                 AxisValueLabel {
                     if let number = value.as(Int.self) {
-                        Text(Format.menuBarSpeed(number))
+                        Text(Format.menuBarSpeed(number, locale: locale))
                             .font(.system(size: 9.5, weight: .medium, design: .monospaced))
                             .foregroundStyle(Color.vergeTextTertiary)
                     }
@@ -628,6 +633,7 @@ struct HomeView: View {
                     }
                     .buttonStyle(.plain)
                     .disabled(!model.isCoreRunning)
+                    .accessibilityAddTraits(model.proxyMode == mode ? .isSelected : [])
                 }
             }
             Text(l10n.t(model.proxyMode.descriptionKey))
@@ -695,6 +701,8 @@ struct HomeView: View {
                                     .frame(width: 24, height: 22)
                             }
                             .buttonStyle(.verge())
+                            .help(l10n.t("tests.components.item.actions.test"))
+                            .accessibilityLabel(Text("\(l10n.t("tests.components.item.actions.test")) \(item.name)"))
                             .disabled(model.unlockRunning.contains(item.uid))
                         }
                         .padding(.vertical, 7)
@@ -733,6 +741,7 @@ struct HomeView: View {
             .buttonStyle(.plain)
             .disabled(model.ipLoading)
             .help(l10n.t("native.home.refreshIP"))
+            .accessibilityLabel(l10n.t("native.home.refreshIP"))
         }) {
             if model.ipLoading && model.ipInfo == nil {
                 HStack(spacing: 8) {
@@ -757,6 +766,8 @@ struct HomeView: View {
                                 .foregroundStyle(Color.vergeTextSecondary)
                         }
                         .buttonStyle(.plain)
+                        .help(l10n.t("native.common.copy"))
+                        .accessibilityLabel(Text("\(l10n.t("native.common.copy")) \(l10n.t("native.home.ipInformation"))"))
                         Spacer()
                         if let country = info.country, !country.isEmpty {
                             Badge(text: country, tone: .teal, icon: "mappin.and.ellipse")
@@ -798,13 +809,13 @@ struct HomeView: View {
                 Divider().opacity(0.4)
                 InfoRow(label: l10n.t("native.home.mixedPort"), value: String(model.clash.mixedPort), monospaced: true)
                 Divider().opacity(0.4)
-                InfoRow(label: l10n.t("native.home.controller"), value: "\(model.effectiveControllerHost):\(model.clash.controllerPort)", monospaced: true)
+                InfoRow(label: l10n.t("native.home.controller"), value: "\(model.effectiveControllerHost):\(model.effectiveControllerPort)", monospaced: true)
                 Divider().opacity(0.4)
                 InfoRow(label: l10n.t("native.home.rulesCount"), value: model.rules.isEmpty && !model.isCoreRunning ? "—" : "\(model.rules.count)", monospaced: true)
                 Divider().opacity(0.4)
                 InfoRow(label: l10n.t("home.components.systemInfo.fields.runningMode"), value: l10n.t("native.home.sidecarMode"))
                 Divider().opacity(0.4)
-                InfoRow(label: l10n.t("native.home.uptime"), value: model.uptime.map(Format.uptime) ?? "—", monospaced: true)
+                InfoRow(label: l10n.t("native.home.uptime"), value: model.uptime.map { Format.uptime($0, locale: locale) } ?? "—", monospaced: true)
             }
         }
     }
@@ -842,6 +853,8 @@ struct HomeView: View {
                                 .foregroundStyle(Color.vergeTextSecondary)
                         }
                         .buttonStyle(.plain)
+                        .help(l10n.t("native.common.copy"))
+                        .accessibilityLabel(Text("\(l10n.t("native.common.copy")) \(l10n.t("native.core.binaryLabel"))"))
                     }
                     .padding(.top, 5)
                 }
@@ -873,6 +886,7 @@ struct HomeCard<Content: View, Trailing: View>: View {
                 IconTile(systemName: icon, tint: tint, size: 26)
                 Text(title)
                     .font(.system(size: 13.5, weight: .semibold))
+                    .accessibilityAddTraits(.isHeader)
                 Spacer(minLength: 6)
                 trailing()
             }

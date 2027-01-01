@@ -5,14 +5,25 @@ extension AppModel {
     // MARK: Proxies
 
     func refreshProxies(silent: Bool = false) async {
-        guard isCoreRunning else {
-            if !silent { showToast(Localization.shared.t("native.core.notRunning"), style: .warning) }
+        guard isCoreRunning, !isShuttingDown else {
+            if !silent && !isShuttingDown {
+                showToast(Localization.shared.t("native.core.notRunning"), style: .warning)
+            }
             return
         }
+        let generation = runtimeGeneration
+        let profileUID = currentProfile?.uid
         let client = api
+        proxyRefreshSequence &+= 1
+        let sequence = proxyRefreshSequence
         do {
             let proxies = try await client.proxies()
-            let providers = (try? await client.proxyProviders()) ?? proxySnapshot.providers
+            guard !isShuttingDown, isCoreRunning, runtimeGeneration == generation, currentProfile?.uid == profileUID else { return }
+            let fetchedProviders = try? await client.proxyProviders()
+            guard !isShuttingDown, isCoreRunning, runtimeGeneration == generation, currentProfile?.uid == profileUID else { return }
+            guard sequence >= lastAppliedProxyRefreshSequence else { return }
+            lastAppliedProxyRefreshSequence = sequence
+            let providers = fetchedProviders ?? proxySnapshot.providers
             let groups = proxies.values
                 .filter { $0.all != nil && $0.hidden != true }
                 .sorted { lhs, rhs in
@@ -39,50 +50,63 @@ extension AppModel {
             }
             if delays != proxyDelays { proxyDelays = delays }
         } catch {
-            if !silent { showError(error) }
+            if !silent, !isShuttingDown { showError(error) }
         }
     }
 
     func selectProxy(group: String, nodeName: String) async -> Bool {
         if rejectIfConfigLoadFailed() { return false }
-        guard isCoreRunning else {
-            showToast(Localization.shared.t("native.core.notRunning"), style: .warning)
+        guard isCoreRunning, !isShuttingDown, !isReloadingAfterRestore else {
+            if !isShuttingDown {
+                showToast(Localization.shared.t("native.core.notRunning"), style: .warning)
+            }
             return false
         }
-        guard let groupNode = proxySnapshot.proxies[group], let members = groupNode.all, members.contains(nodeName) else {
+        guard let profile = currentProfile,
+              let groupNode = proxySnapshot.proxies[group],
+              let members = groupNode.all,
+              members.contains(nodeName) else {
             return false
         }
+        let generation = runtimeGeneration
+        let profileUID = profile.uid
+        let client = api
         do {
-            try await api.selectProxy(group: group, name: nodeName)
-            guard !isReloadingAfterRestore, !hasConfigLoadFailure else { return false }
+            try await client.selectProxy(group: group, name: nodeName)
+            guard !isReloadingAfterRestore, !isShuttingDown, !hasConfigLoadFailure,
+                  isCoreRunning, runtimeGeneration == generation, currentProfile?.uid == profileUID else { return false }
+            let latestGroup = proxySnapshot.proxies[group] ?? groupNode
             var snapshot = proxySnapshot
             snapshot.proxies[group] = ProxyNode(
-                name: groupNode.name,
-                type: groupNode.type,
+                name: latestGroup.name,
+                type: latestGroup.type,
                 now: nodeName,
-                all: groupNode.all,
-                history: groupNode.history,
-                alive: groupNode.alive,
-                hidden: groupNode.hidden,
-                icon: groupNode.icon,
-                testUrl: groupNode.testUrl,
-                udp: groupNode.udp,
-                xudp: groupNode.xudp
+                all: latestGroup.all,
+                history: latestGroup.history,
+                alive: latestGroup.alive,
+                hidden: latestGroup.hidden,
+                icon: latestGroup.icon,
+                testUrl: latestGroup.testUrl,
+                udp: latestGroup.udp,
+                xudp: latestGroup.xudp
             )
             proxySnapshot = snapshot
-            if let profile = currentProfile {
-                profiles = (try? await profileService.recordSelection(uid: profile.uid, group: group, node: nodeName)) ?? profiles
+            if let updated = try? await profileService.recordSelection(uid: profileUID, group: group, node: nodeName) {
+                guard !isReloadingAfterRestore, !isShuttingDown, runtimeGeneration == generation, currentProfile?.uid == profileUID else { return true }
+                profiles = updated
             }
             if verge.autoCloseConnection {
                 await closeAllConnections(showToast: false)
             }
-            Task {
+            guard !isReloadingAfterRestore, !isShuttingDown, runtimeGeneration == generation else { return true }
+            Task { @MainActor [weak self] in
                 try? await Task.sleep(nanoseconds: 250_000_000)
+                guard !Task.isCancelled, let self, !self.isShuttingDown else { return }
                 await self.refreshProxies(silent: true)
             }
             return true
         } catch {
-            showError(error)
+            if !isShuttingDown { showError(error) }
             return false
         }
     }
@@ -97,9 +121,10 @@ extension AppModel {
     }
 
     func testDelay(name: String, url: String? = nil, timeout: Int? = nil) async {
-        guard isCoreRunning else { return }
+        guard isCoreRunning, !isShuttingDown else { return }
         if case .testing = proxyDelays[name] { return }
         let profileUID = currentProfile?.uid
+        let generation = runtimeGeneration
         proxyDelays[name] = .testing
         let target = url ?? latencyTestURL()
         let limit = timeout ?? latencyTimeout()
@@ -118,8 +143,8 @@ extension AppModel {
         } catch {
             result = .failed(error.localizedDescription)
         }
-        // Ignore results from a previous core/profile session.
-        guard isCoreRunning, currentProfile?.uid == profileUID else { return }
+        // Ignore results from a previous core/profile session or generation.
+        guard !isShuttingDown, isCoreRunning, runtimeGeneration == generation, currentProfile?.uid == profileUID else { return }
         proxyDelays[name] = result
     }
 
@@ -129,8 +154,10 @@ extension AppModel {
     }
 
     func testGroupDelays(groupName: String) async {
-        guard isCoreRunning else {
-            showToast(Localization.shared.t("native.core.notRunning"), style: .warning)
+        guard isCoreRunning, !isShuttingDown else {
+            if !isShuttingDown {
+                showToast(Localization.shared.t("native.core.notRunning"), style: .warning)
+            }
             return
         }
         guard !testingGroups.contains(groupName), let group = proxySnapshot.groups.first(where: { $0.name == groupName }) else { return }
@@ -145,8 +172,10 @@ extension AppModel {
     }
 
     func testAllProxies() async {
-        guard isCoreRunning else {
-            showToast(Localization.shared.t("native.core.notRunning"), style: .warning)
+        guard isCoreRunning, !isShuttingDown else {
+            if !isShuttingDown {
+                showToast(Localization.shared.t("native.core.notRunning"), style: .warning)
+            }
             return
         }
         guard !testingAllProxies else { return }
@@ -162,6 +191,7 @@ extension AppModel {
     private func testDelaysConcurrently(names: [String], batchSize: Int) async {
         var index = 0
         while index < names.count {
+            if isShuttingDown || !isCoreRunning { break }
             let batch = Array(names[index..<min(index + batchSize, names.count)])
             await withTaskGroup(of: Void.self) { group in
                 for name in batch {
@@ -179,29 +209,40 @@ extension AppModel {
 
     @discardableResult
     func updateProvider(name: String) async -> Bool {
-        guard isCoreRunning, !updatingProviders.contains(name) else { return false }
+        guard isCoreRunning, !isShuttingDown, !isReloadingAfterRestore, !updatingProviders.contains(name) else { return false }
         updatingProviders.insert(name)
         defer { updatingProviders.remove(name) }
+        let generation = runtimeGeneration
+        let profileUID = currentProfile?.uid
+        let client = api
         do {
-            try await api.updateProxyProvider(name: name)
+            try await client.updateProxyProvider(name: name)
+            guard !isShuttingDown, !isReloadingAfterRestore, isCoreRunning, runtimeGeneration == generation, currentProfile?.uid == profileUID else { return false }
             await refreshProxies(silent: true)
+            guard !isShuttingDown, !isReloadingAfterRestore, runtimeGeneration == generation, currentProfile?.uid == profileUID else { return false }
             showToast(Localization.shared.t("native.proxies.providers.updated"), style: .success, duration: 1.8)
             return true
         } catch {
-            showError(error)
+            if !isShuttingDown { showError(error) }
             return false
         }
     }
 
     func healthCheckProvider(name: String) async {
-        guard isCoreRunning, !updatingProviders.contains(name) else { return }
+        guard isCoreRunning, !isShuttingDown, !isReloadingAfterRestore, !updatingProviders.contains(name) else { return }
         updatingProviders.insert(name)
         defer { updatingProviders.remove(name) }
+        let generation = runtimeGeneration
+        let profileUID = currentProfile?.uid
+        let client = api
         do {
-            try await api.healthCheckProxyProvider(name: name, url: latencyTestURL(), timeout: latencyTimeout())
+            try await client.healthCheckProxyProvider(name: name, url: latencyTestURL(), timeout: latencyTimeout())
+            guard !isShuttingDown, !isReloadingAfterRestore, isCoreRunning, runtimeGeneration == generation, currentProfile?.uid == profileUID else { return }
             await refreshProxies(silent: true)
         } catch {
-            showError(error)
+            if !isShuttingDown, !isReloadingAfterRestore, runtimeGeneration == generation, currentProfile?.uid == profileUID {
+                showError(error)
+            }
         }
     }
 
@@ -213,50 +254,96 @@ extension AppModel {
         }
         var failures = 0
         for name in names where !updatingProviders.contains(name) {
+            if isShuttingDown || isReloadingAfterRestore { return }
             if !(await updateProvider(name: name)) { failures += 1 }
         }
+        guard !isShuttingDown else { return }
         if failures == 0 {
             showToast(Localization.shared.t("proxies.feedback.notifications.provider.allUpdated"), style: .success)
         } else {
-            showToast(String(format: Localization.shared.t("proxies.feedback.notifications.provider.genericError"), "\(failures)"), style: .warning, duration: 4)
+            showToast(
+                providerUpdateFailureMessage(failures: failures, domain: "proxies"),
+                style: .warning,
+                duration: 4
+            )
         }
+    }
+
+    /// Readable localized count for provider update failures instead of a bare digit
+    /// passed into the generic "Update failed: {{message}}" template.
+    private func providerUpdateFailureMessage(failures: Int, domain: String) -> String {
+        let key = "native.profiles.providerUpdateFailedCount"
+        let localized = Localization.shared.t(key, [
+            "count": "\(failures)",
+            "message": "\(failures)",
+        ])
+        if localized != key, localized != "providerUpdateFailedCount", !localized.isEmpty {
+            return localized
+        }
+        let chinese = Localization.shared.language.hasPrefix("zh")
+        return chinese ? "\(failures) 个提供商更新失败" : "\(failures) provider(s) failed to update"
     }
 
     // MARK: Rules
 
     func refreshRules(silent: Bool = false) async {
-        guard isCoreRunning else { return }
+        guard isCoreRunning, !isShuttingDown else { return }
+        let generation = runtimeGeneration
+        let profileUID = currentProfile?.uid
         let client = api
+        rulesRefreshSequence &+= 1
+        let sequence = rulesRefreshSequence
         do {
-            rules = try await client.rules()
-            ruleProviders = (try? await client.ruleProviders()) ?? ruleProviders
+            let fetchedRules = try await client.rules()
+            guard !isShuttingDown, isCoreRunning, runtimeGeneration == generation, currentProfile?.uid == profileUID else { return }
+            let fetchedProviders = try? await client.ruleProviders()
+            guard !isShuttingDown, isCoreRunning, runtimeGeneration == generation, currentProfile?.uid == profileUID else { return }
+            guard sequence >= lastAppliedRulesRefreshSequence else { return }
+            lastAppliedRulesRefreshSequence = sequence
+            rules = fetchedRules
+            ruleProviders = fetchedProviders ?? ruleProviders
         } catch {
-            if !silent { showError(error) }
+            if !silent, !isShuttingDown { showError(error) }
         }
     }
 
     func refreshRuleProviders() async {
-        guard isCoreRunning else { return }
+        guard isCoreRunning, !isShuttingDown else { return }
+        let generation = runtimeGeneration
+        let profileUID = currentProfile?.uid
+        let client = api
         do {
-            ruleProviders = try await api.ruleProviders()
+            let providers = try await client.ruleProviders()
+            guard !isShuttingDown, isCoreRunning, runtimeGeneration == generation, currentProfile?.uid == profileUID else { return }
+            ruleProviders = providers
         } catch {
-            showError(error)
+            if !isShuttingDown { showError(error) }
         }
     }
 
     @discardableResult
     func updateRuleProvider(name: String) async -> Bool {
-        guard isCoreRunning, !updatingRuleProviders.contains(name) else { return false }
+        guard isCoreRunning, !isShuttingDown, !isReloadingAfterRestore, !updatingRuleProviders.contains(name) else { return false }
         updatingRuleProviders.insert(name)
         defer { updatingRuleProviders.remove(name) }
+        let generation = runtimeGeneration
+        let profileUID = currentProfile?.uid
+        let client = api
         do {
-            try await api.updateRuleProvider(name: name)
+            try await client.updateRuleProvider(name: name)
+            guard !isShuttingDown, !isReloadingAfterRestore, isCoreRunning, runtimeGeneration == generation, currentProfile?.uid == profileUID else { return false }
             await refreshRuleProviders()
             await refreshRules(silent: true)
+            guard !isShuttingDown, !isReloadingAfterRestore, runtimeGeneration == generation, currentProfile?.uid == profileUID else { return false }
             showToast(Localization.shared.t("rules.feedback.notifications.provider.updateSuccess", ["name": name]), style: .success, duration: 2)
             return true
         } catch {
-            showError(error, prefix: Localization.shared.t("rules.feedback.notifications.provider.updateFailed", ["name": name, "message": ""]))
+            if !isShuttingDown, !isReloadingAfterRestore {
+                showError(Localization.shared.t("rules.feedback.notifications.provider.updateFailed", [
+                    "name": name,
+                    "message": error.localizedDescription,
+                ]))
+            }
             return false
         }
     }
@@ -269,52 +356,72 @@ extension AppModel {
         }
         var failures = 0
         for name in names where !updatingRuleProviders.contains(name) {
+            if isShuttingDown || isReloadingAfterRestore { return }
             if !(await updateRuleProvider(name: name)) { failures += 1 }
         }
+        guard !isShuttingDown else { return }
         if failures == 0 {
             showToast(Localization.shared.t("rules.feedback.notifications.provider.allUpdated"), style: .success)
         } else {
-            showToast(String(format: Localization.shared.t("rules.feedback.notifications.provider.genericError"), "\(failures)"), style: .warning, duration: 4)
+            showToast(
+                providerUpdateFailureMessage(failures: failures, domain: "rules"),
+                style: .warning,
+                duration: 4
+            )
         }
     }
 
     // MARK: Connections
 
     func closeConnection(id: String) async {
-        guard isCoreRunning else { return }
+        guard isCoreRunning, !isShuttingDown else { return }
+        let generation = runtimeGeneration
+        let profileUID = currentProfile?.uid
+        let client = api
         do {
-            try await api.closeConnection(id: id)
+            try await client.closeConnection(id: id)
+            guard !isShuttingDown, isCoreRunning, runtimeGeneration == generation, currentProfile?.uid == profileUID else { return }
             connections = ConnectionsSnapshot(
                 downloadTotal: connections.downloadTotal,
                 uploadTotal: connections.uploadTotal,
                 connections: connections.connections.filter { $0.id != id }
             )
         } catch {
-            showError(error)
+            if !isShuttingDown { showError(error) }
         }
     }
 
     func closeAllConnections(showToast: Bool = true) async {
-        guard isCoreRunning else { return }
+        guard isCoreRunning, !isShuttingDown else { return }
+        let generation = runtimeGeneration
+        let profileUID = currentProfile?.uid
+        let client = api
         do {
-            try await api.closeAllConnections()
+            try await client.closeAllConnections()
+            guard !isShuttingDown, isCoreRunning, runtimeGeneration == generation, currentProfile?.uid == profileUID else { return }
             connections = ConnectionsSnapshot(downloadTotal: connections.downloadTotal, uploadTotal: connections.uploadTotal, connections: [])
             if showToast { self.showToast(Localization.shared.t("shared.actions.closeAll"), style: .success, duration: 1.5) }
         } catch {
-            if showToast { showError(error) }
+            if showToast, !isShuttingDown { showError(error) }
         }
     }
 
     func updateGeoData() async {
-        guard isCoreRunning else {
-            showToast(Localization.shared.t("native.core.notRunning"), style: .warning)
+        guard isCoreRunning, !isShuttingDown else {
+            if !isShuttingDown {
+                showToast(Localization.shared.t("native.core.notRunning"), style: .warning)
+            }
             return
         }
+        let generation = runtimeGeneration
+        let profileUID = currentProfile?.uid
+        let client = api
         do {
-            try await api.updateGeo()
+            try await client.updateGeo()
+            guard !isShuttingDown, runtimeGeneration == generation, currentProfile?.uid == profileUID else { return }
             showToast(Localization.shared.t("settings.feedback.notifications.clash.geoDataUpdated"), style: .success)
         } catch {
-            showError(error)
+            if !isShuttingDown { showError(error) }
         }
     }
 }

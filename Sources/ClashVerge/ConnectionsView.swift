@@ -95,8 +95,8 @@ private struct ConnectionColumns {
     }
 }
 
-private func connectionByteText(_ value: Int) -> String {
-    value <= 0 ? "0 B" : Format.bytes(value)
+private func connectionByteText(_ value: Int, locale: Locale) -> String {
+    value <= 0 ? "0 B" : Format.bytes(value, locale: locale)
 }
 
 // MARK: - Connections view
@@ -104,6 +104,7 @@ private func connectionByteText(_ value: Int) -> String {
 struct ConnectionsView: View {
     @EnvironmentObject private var model: AppModel
     @EnvironmentObject private var l10n: Localization
+    @Environment(\.locale) private var locale
 
     @State private var searchText = ""
     @State private var sortOption: ConnectionSortOption = .default
@@ -186,6 +187,7 @@ struct ConnectionsView: View {
             }
             .buttonStyle(.verge())
             .help(l10n.t("native.common.refresh"))
+            .accessibilityLabel(l10n.t("native.common.refresh"))
             .disabled(!model.isCoreRunning || model.connectionsPaused)
 
             sortMenu
@@ -332,17 +334,17 @@ struct ConnectionsView: View {
             )
             StatTile(
                 title: l10n.t("connections.components.fields.dlSpeed"),
-                value: Format.speed(model.traffic.download),
+                value: Format.speed(model.traffic.download, locale: locale),
                 icon: "arrow.down.circle.fill",
                 tint: .vergeTeal,
-                footnote: "\(l10n.t("shared.labels.downloaded")) \(connectionByteText(model.connections.downloadTotal))"
+                footnote: "\(l10n.t("shared.labels.downloaded")) \(connectionByteText(model.connections.downloadTotal, locale: locale))"
             )
             StatTile(
                 title: l10n.t("connections.components.fields.ulSpeed"),
-                value: Format.speed(model.traffic.upload),
+                value: Format.speed(model.traffic.upload, locale: locale),
                 icon: "arrow.up.circle.fill",
                 tint: .vergeAccent,
-                footnote: "\(l10n.t("shared.labels.uploaded")) \(connectionByteText(model.connections.uploadTotal))"
+                footnote: "\(l10n.t("shared.labels.uploaded")) \(connectionByteText(model.connections.uploadTotal, locale: locale))"
             )
         }
     }
@@ -361,8 +363,7 @@ struct ConnectionsView: View {
                 } else {
                     ScrollView {
                         LazyVStack(spacing: 0) {
-                            ForEach(items.indices, id: \.self) { index in
-                                let item = items[index]
+                            ForEach(items) { item in
                                 ConnectionRowView(
                                     connection: item,
                                     columns: columns,
@@ -374,7 +375,7 @@ struct ConnectionsView: View {
                                         selectedID = item.id
                                     }
                                 }
-                                if index < items.count - 1 {
+                                if item.id != items.last?.id {
                                     Divider().opacity(0.45).padding(.horizontal, 10)
                                 }
                             }
@@ -513,6 +514,7 @@ struct ConnectionsView: View {
 private struct ConnectionRowView: View {
     @EnvironmentObject private var model: AppModel
     @EnvironmentObject private var l10n: Localization
+    @Environment(\.locale) private var locale
 
     let connection: ConnectionItem
     let columns: ConnectionColumns
@@ -535,14 +537,14 @@ private struct ConnectionRowView: View {
                     .frame(width: columns.chainsWidth, alignment: .leading)
             }
 
-            Text(connectionByteText(connection.download))
+            Text(connectionByteText(connection.download, locale: locale))
                 .font(.system(size: 11.5, weight: .medium))
                 .monospacedDigit()
                 .foregroundStyle(Color.primary.opacity(0.85))
                 .lineLimit(1)
                 .frame(width: columns.downloadWidth, alignment: .trailing)
 
-            Text(connectionByteText(connection.upload))
+            Text(connectionByteText(connection.upload, locale: locale))
                 .font(.system(size: 11.5, weight: .medium))
                 .monospacedDigit()
                 .foregroundStyle(Color.primary.opacity(0.85))
@@ -691,7 +693,7 @@ private struct ConnectionRowView: View {
 
     private var durationText: String {
         guard let start = connection.startDate else { return "—" }
-        return Format.duration(Date().timeIntervalSince(start))
+        return Format.duration(Date().timeIntervalSince(start), locale: locale)
     }
 
     private var copyHost: String? {
@@ -719,6 +721,7 @@ private struct ConnectionRowView: View {
 private struct ConnectionInspector: View {
     @EnvironmentObject private var model: AppModel
     @EnvironmentObject private var l10n: Localization
+    @Environment(\.locale) private var locale
 
     let connection: ConnectionItem
     let onClose: () -> Void
@@ -746,6 +749,7 @@ private struct ConnectionInspector: View {
                 }
                 .buttonStyle(.plain)
                 .help(l10n.t("native.common.close"))
+                .accessibilityLabel(l10n.t("native.common.close"))
             }
             .padding(.horizontal, 14)
             .padding(.top, 14)
@@ -857,9 +861,9 @@ private struct ConnectionInspector: View {
         VStack(alignment: .leading, spacing: 4) {
             SectionLabel(l10n.t("native.profiles.usage"))
             VStack(spacing: 0) {
-                InfoRow(label: l10n.t("shared.labels.downloaded"), value: connectionByteText(connection.download))
-                InfoRow(label: l10n.t("shared.labels.uploaded"), value: connectionByteText(connection.upload))
-                InfoRow(label: l10n.t("native.connections.started"), value: Format.dateTime(connection.startDate))
+                InfoRow(label: l10n.t("shared.labels.downloaded"), value: connectionByteText(connection.download, locale: locale))
+                InfoRow(label: l10n.t("shared.labels.uploaded"), value: connectionByteText(connection.upload, locale: locale))
+                InfoRow(label: l10n.t("native.connections.started"), value: Format.dateTime(connection.startDate, locale: locale))
                 InfoRow(label: l10n.t("native.connections.duration"), value: durationText)
             }
         }
@@ -894,6 +898,6 @@ private struct ConnectionInspector: View {
 
     private var durationText: String {
         guard let start = connection.startDate else { return "—" }
-        return Format.duration(Date().timeIntervalSince(start))
+        return Format.duration(Date().timeIntervalSince(start), locale: locale)
     }
 }

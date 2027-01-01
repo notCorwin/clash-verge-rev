@@ -31,13 +31,12 @@
       "status": {
         "systemProxyEnabled": "Der Systemproxy ist aktiviert. Ihre Anwendungen werden über den Proxy auf das Netzwerk zugreifen.",
         "systemProxyDisabled": "Der Systemproxy ist deaktiviert. Es wird empfohlen, diesen Eintrag für die meisten Benutzer zu aktivieren.",
-        "tunModeServiceRequired": "Der TUN-Modus erfordert den Service-Modus. Bitte installieren Sie zuerst den Service.",
-        "tunModeEnabled": "Der TUN-Modus ist aktiviert. Die Anwendungen werden über die virtuelle Netzwerkschnittstelle auf das Netzwerk zugreifen.",
-        "tunModeDisabled": "Der TUN-Modus ist deaktiviert. Dies ist für spezielle Anwendungen geeignet."
+        "tunModeEnabled": "TUN-Modus aktiviert",
+        "tunModeDisabled": "TUN-Modus deaktiviert"
       },
       "tooltips": {
         "systemProxy": "Ändern Sie die Proxy-Einstellungen des Betriebssystems. Wenn die Aktivierung fehlschlägt, können Sie die Proxy-Einstellungen des Betriebssystems manuell ändern.",
-        "tunMode": "Der TUN-Modus kann den gesamten Anwendungsverkehr übernehmen und eignet sich für spezielle Anwendungen, die die Systemproxy-Einstellungen nicht befolgen."
+        "tunMode": "Der TUN-Modus leitet TCP-, UDP- und DNS-Datenverkehr transparent über die macOS Network Extension weiter"
       }
     },
     "clashInfo": {
@@ -64,10 +63,7 @@
       },
       "badges": {
         "notRunning": "Kern läuft nicht",
-        "adminMode": "Administrator-Modus",
-        "serviceMode": "Service-Modus",
-        "sidecarMode": "Benutzermodus",
-        "adminServiceMode": "Administrator + Dienstmodus"
+        "sidecarMode": "Benutzermodus"
       }
     },
     "ipInfo": {

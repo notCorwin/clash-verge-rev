@@ -45,6 +45,38 @@
       "failedNetwork": "测试失败（网络连接问题）"
     }
   },
+  "details": {
+    "available": "可用",
+    "availableViaFastCom": "可通过 Fast.com 使用",
+    "availableFromMainPage": "可用（来自主页）",
+    "availableRegionUnknown": "可用（地区未知）",
+    "availableMainlandChina": "中国大陆可用",
+    "availableHongKongMacauTaiwan": "中国香港/澳门/台湾可用",
+    "notAvailableInRegion": "当前地区不可用",
+    "disneyUnavailable": "此处不可使用 Disney+",
+    "unsupportedCountryRegion": "不支持的国家/地区",
+    "notYetSupportedInRegion": "当前地区暂不支持",
+    "youtubePremiumAvailable": "YouTube Premium 可用",
+    "inconclusiveYouTubeResponse": "无法确定 YouTube 响应",
+    "originalsOnly": "仅 Netflix 原创内容可用",
+    "ipBannedNetflix": "IP 被 Netflix 封禁（Fast.com）",
+    "ipBannedDisney": "IP 被 Disney+ 封禁",
+    "regionBlocked": "地区受限",
+    "regionRestricted": "地区受限",
+    "regionRestrictedCode": "地区受限（代码 -10403）",
+    "blockedAntiBot": "被反机器人验证拦截",
+    "invalidUrl": "无效的 URL",
+    "unreachableNetflix": "无法连接 Netflix",
+    "unreachableTikTok": "无法连接 TikTok",
+    "unableToDetermineRegion": "无法从追踪结果判断地区",
+    "unableToBuildDisneyRequest": "无法构建 Disney+ 请求",
+    "unableToObtainDisneyDevice": "无法获取 Disney+ 设备断言",
+    "unableToObtainDisneyToken": "无法获取 Disney+ 令牌",
+    "unableToBuildDisneyGraphQL": "无法构建 Disney+ GraphQL 请求",
+    "unableToObtainBahamutDevice": "无法获取 Bahamut 设备 ID",
+    "unexpectedTikTokResponse": "TikTok 响应异常",
+    "unknownProvider": "未知服务：{{name}}"
+  },
   "unlock": {
     "page": {
       "actions": {

@@ -12,7 +12,7 @@
     "system": {
       "title": "تنظیمات سیستم",
       "toggles": {
-        "tunMode": "Tun (کارت شبکه مجازی)",
+        "tunMode": "حالت TUN",
         "systemProxy": "پراکسی سیستم"
       },
       "tooltips": {
@@ -24,30 +24,19 @@
       },
       "notifications": {
         "tunMode": {
-          "autoDisabled": "TUN Mode was disabled because the Network Extension is unavailable",
-          "autoDisableFailed": "غیرفعال کردن خودکار حالت TUN ناموفق بود"
+          "autoDisabled": "حالت TUN به دلیل در دسترس نبودن یا تأییدنشدن افزونه شبکه به‌طور خودکار غیرفعال شد"
         }
       }
     },
     "proxyControl": {
       "tooltips": {
         "systemProxy": "به امکانات تنظیم پروکسی سیستم عامل دسترسی پیدا کنید. اگر فعال‌سازی ناموفق بود، پروکسی سیستم عامل را به‌صورت دستی تغییر دهید",
-        "tunMode": "TUN (Network Extension) mode: transparently captures system TCP/UDP/DNS traffic through a macOS system extension, without a root helper or mihomo TUN device.",
-        "tunUnavailable": "TUN mode needs the Clash Verge Network Extension approved in System Settings → General → Login Items & Extensions → Network Extensions."
-      },
-      "actions": {
-        "installService": "نصب سرویس",
-        "uninstallService": "حذف سرویس",
-        "switchToServiceMode": "رفتن به حالت سرویس"
+        "tunMode": "حالت TUN (Network Extension): ترافیک TCP، UDP و DNS را به‌صورت شفاف از طریق یک افزونه سیستمی macOS پروکسی می‌کند و به دستیار root یا دستگاه TUN در mihomo نیاز ندارد.",
+        "tunUnavailable": "حالت TUN و پراکسی سیستم را نمی‌توان هم‌زمان فعال کرد. ابتدا دیگری را خاموش کنید؛ حالت TUN همچنین به ساخت امضاشده و تأیید افزونه شبکه در تنظیمات سیستم ← عمومی ← موارد ورود و افزونه‌ها ← افزونه‌های شبکه نیاز دارد."
       },
       "fields": {
         "systemProxy": "پراکسی سیستم",
-        "tunMode": "Tun (کارت شبکه مجازی)"
-      },
-      "messages": {
-        "installedCheckProxy": "سرویس نصب شد و هسته از طریق آن اجرا می‌شود. کلید پراکسی سیستم را بررسی کنید و اگر تغییر شما اعمال نشده، دوباره انجامش دهید.",
-        "installedCoreNotOnService": "سرویس نصب شد، اما هسته از طریق آن اجرا نمی‌شود. وضعیت هسته را بررسی کنید و دوباره تلاش کنید.",
-        "installedProxyRestored": "سرویس نصب شد، هسته از طریق آن اجرا می‌شود و تغییر پروکسی سیستم شما اعمال شد."
+        "tunMode": "حالت TUN"
       }
     },
     "externalController": {
@@ -244,8 +233,6 @@
           "proxyGroupsDisplayMode": "Proxy Groups Display Mode",
           "showOutboundModesInline": "Show Outbound Modes Inline",
           "commonTrayIcon": "آیکون مشترک سینی سیستم",
-          "systemProxyTrayIcon": "آیکون سینی پراکسی سیستم",
-          "tunTrayIcon": "آیکون سینی Tun",
           "enableTrayIcon": "Enable Tray Icon",
           "enableTraySpeed": "فعال کردن سرعت ترای",
           "pauseRenderTrafficStatsOnBlur": "توقف رندر آمار ترافیک هنگام از دست رفتن فوکوس"
@@ -281,8 +268,7 @@
       "fields": {
         "mixed": "پورت پروکسی ترکیبی",
         "socks": "پورت پروکسی Socks",
-        "http": "پورت پروکسی Http(s)",
-        "redir": "پورت پروکسی شفاف Redir"
+        "http": "پورت پروکسی Http(s)"
       },
       "actions": {
         "random": "پورت تصادفی"
@@ -460,34 +446,15 @@
       }
     },
     "sysproxy": {
-      "title": "تنظیمات پراکسی سیستم",
       "fieldsets": {
         "currentStatus": "پراکسی سیستم فعلی"
       },
       "fields": {
-        "enableStatus": "وضعیت فعال",
         "serverAddr": "آدرس سرور: ",
-        "pacUrl": "PAC URL: ",
-        "proxyHost": "میزبان پراکسی",
-        "usePacMode": "استفاده از حالت PAC",
-        "proxyGuard": "محافظ پراکسی",
-        "guardDuration": "مدت محافظت",
-        "alwaysUseDefaultBypass": "همیشه از دور زدن پیش‌فرض استفاده کنید",
-        "enableBypassCheck": "اعتبارسنجی قالب دور زدن پراکسی",
-        "proxyBypass": "دور زدن پراکسی: ",
-        "bypass": "دور زدن: ",
-        "pacScriptContent": "محتوای اسکریپت PAC"
-      },
-      "tooltips": {
-        "proxyGuard": "امکان جلوگیری از نرم‌افزارهای دیگر از تغییر تنظیمات پروکسی سیستم عامل را فعال کنید"
+        "proxyBypass": "دور زدن پراکسی: "
       },
       "messages": {
-        "durationTooShort": "مدت زمان دیمن پراکسی نمی‌تواند کمتر از 1 ثانیه باشد",
-        "invalidBypass": "فرمت عبور نامعتبر است",
         "invalidProxyHost": "فرمت میزبان پراکسی نامعتبر است"
-      },
-      "actions": {
-        "editPac": "ویرایش PAC"
       }
     },
     "tailscale": {
@@ -529,7 +496,6 @@
       "routes": "Additional device or subnet CIDRs",
       "acceptRoutes": "Accept advertised subnet routes for the listed destinations",
       "mode": "Private routing requires Rule mode. Global and Direct skip these rules.",
-      "tunHint": "Only traffic captured by Mihomo is routed. Enable TUN for apps and private addresses that bypass the system proxy. If this installs the service, save here again to sign in.",
       "conflict": "These ranges overlap local interfaces. Check for another VPN or the Tailscale app before continuing.",
       "override": "Use these routes",
       "starting": "Configuration saved. Starting Tailscale…",
@@ -539,29 +505,6 @@
       "approval": "Waiting for device approval by the network administrator.",
       "authorized": "Signed in. Waiting for Tailscale to finish connecting.",
       "unknown": "Connection unconfirmed. Check the core logs and test a device on your network."
-    },
-    "tun": {
-      "title": "Tun (کارت شبکه مجازی)",
-      "fields": {
-        "stack": "انباشته Tun",
-        "device": "Device Name",
-        "autoRoute": "مسیر خودکار",
-        "routeExcludeAddress": "نشانی‌های مستثنا از مسیردهی",
-        "strictRoute": "مسیر دقیق",
-        "autoDetectInterface": "تشخیص خودکار رابط",
-        "dnsHijack": "ربایش DNS",
-        "dnsMode": "حالت DNS",
-        "mtu": "واحد حداکثر انتقال"
-      },
-      "tooltips": {
-        "dnsHijack": "لطفا برای جدا کردن چندین سرور DNS از , استفاده کنید.",
-        "dnsMode": "در macOS، وقتی DNS در حالت Fake-IP فعال است، Auto از native استفاده می‌کند؛ hijack در ویندوز نیاز به مسیر دقیق یا در لینوکس نیاز به Auto Redirect دارد"
-      },
-      "messages": {
-        "applied": "تنظیمات اعمال شد",
-        "invalidRouteExcludeAddress": "لطفاً یک محدوده CIDR معتبر وارد کنید",
-        "routeExcludeAddressHint": "فقط CIDRهای IPv4/IPv6 پشتیبانی می‌شوند، مانند 192.168.0.0/16 یا fd00::/8"
-      }
     },
     "dns": {
       "dialog": {
@@ -692,7 +635,6 @@
         "global": "حالت جهانی",
         "openOrCloseDashboard": "باز/بستن داشبورد",
         "toggleSystemProxy": "فعال/غیرفعال کردن پراکسی سیستم",
-        "toggleTunMode": "فعال/غیرفعال کردن حالت Tun",
         "entryLightweightMode": "Entry Lightweight Mode",
         "direct": "حالت مستقیم",
         "reactivateProfiles": "فعال‌سازی مجدد پروفایل‌ها"
@@ -713,23 +655,11 @@
         "modeUpdateFailed": "تغییر حالت پروکسی ناموفق بود",
         "restartFailed": "راه‌اندازی مجدد هسته ناموفق بود",
         "startFailed": "راه‌اندازی هسته ناموفق بود",
-        "serviceCoreStopped": "هسته‌ای که سرویس اجرا می‌کرد به‌طور غیرمنتظره متوقف شد",
         "stopFailed": "توقف هسته ناموفق بود"
       },
-      "clashService": {
-        "installFailed": "نصب سرویس ناموفق بود",
-        "uninstallFailed": "حذف سرویس ناموفق بود",
-        "reinstallFailed": "نصب مجدد سرویس ناموفق بود",
-        "repairFailed": "تعمیر سرویس ناموفق بود",
-        "sidecarFailed": "ادامه با Sidecar ناموفق بود",
-        "coreAlreadyRunning": "هسته شروع نمی‌شود: یک فرایند هسته از قبل در حال اجراست. برنامه مرتبط را ببندید یا فرایند باقی‌مانده را متوقف کنید و دوباره تلاش کنید. اگر مشکل ادامه داشت، رایانه را راه‌اندازی مجدد کنید."
-      },
       "sysproxy": {
-        "privilegeRequired": "تنظیم پراکسی سیستم ممکن نیست: macOS به دلیل نداشتن دسترسی، این تغییر را رد کرد. سرویس Clash Verge را نصب کنید؛ اگر مدیر هستید می‌توانید در گزینه‌های پیشرفتهٔ تنظیمات سیستم ← حریم خصوصی و امنیت، الزام رمز مدیر برای تنظیمات سراسری سیستم را نیز خاموش کنید.",
         "directFallback": "تنظیم پراکسی سیستم ناموفق بود؛ ترافیک به اتصال مستقیم بازگردانده شد.",
-        "guardStopped": "نگهبان پراکسی سیستم پس از چند شکست پیاپی متوقف شد. پراکسی سیستم دیگر به‌طور خودکار نگه داشته نمی‌شود.",
-        "sidecarWhileServiceReady": "تنظیم پراکسی سیستم ممکن نشد: سرویس Clash Verge آماده است اما هسته هنوز به‌صورت Sidecar اجرا می‌شود. برای رفتن به حالت سرویس، هسته را دوباره راه‌اندازی کنید.",
-        "coreNotReady": "فعال‌سازی پراکسی سیستم ممکن نشد: هسته در حال اجرا نیست. ابتدا هسته را اجرا کنید (یا سرویس Clash Verge را نصب/تعمیر کنید) و دوباره تلاش کنید."
+        "coreNotReady": "فعال‌سازی پراکسی سیستم ممکن نشد: هسته آماده نیست. کمی صبر کنید و دوباره تلاش کنید یا پیکربندی هسته را بررسی کنید."
       }
     },
     "notifications": {
@@ -742,14 +672,6 @@
         "coreFallback": "Mihomo Alpha دیگر همراه برنامه ارائه نمی‌شود، بنابراین هسته به Mihomo بازگردانده شد. برای دانلود، آن را دوباره در تنظیمات هسته Clash انتخاب کنید.",
         "geoDataUpdated": "GeoData به‌روزرسانی شد"
       },
-      "clashService": {
-        "appDataNotOwned": "سرویس از اجرای هسته خودداری کرد، زیرا مالک پوشه داده‌های برنامه روی دیسک، حساب شما نیست (معمولاً وقتی پوشه خانگی روی درایو خارجی باشد). تعمیر سرویس این مشکل را حل نمی‌کند. این دستور را در ترمینال اجرا کنید و سپس برنامه را دوباره اجرا کنید:",
-        "installSuccess": "سرویس با موفقیت نصب شد",
-        "permissionWritableReason": "حساب‌های عادی می‌توانند فایل‌های هسته یا پوشهٔ والد را تغییر دهند، بنابراین سرویس از اجرای هسته با دسترسی بالا خودداری کرد.",
-        "permissionRejectedReason": "سرویس نتوانست ایمن بودن فایل‌ها و پوشه‌های هسته را برای اجرا با دسترسی بالا تأیید کند.",
-        "sidecarFallback": "سرویس نتوانست هسته را اجرا کند. اجرا در حالت Sidecar ادامه می‌یابد؛ سرویس همچنان در دسترس نیست.",
-        "uninstallSuccess": "سرویس با موفقیت حذف نصب شد"
-      },
       "updater": {
         "withClashProxySuccess": "با موفقیت با پروکسی کلش به‌روزرسانی شد",
         "withClashProxyFailed": "به‌روزرسانی حتی با پروکسی کلش هم انجام نشد"
@@ -760,10 +682,6 @@
     "clash": {
       "stopping": "Stopping Core...",
       "restarting": "Restarting Core..."
-    },
-    "clashService": {
-      "installing": "در حال نصب سرویس...",
-      "uninstalling": "در حال حذف سرویس..."
     }
   },
   "search": {

@@ -43,9 +43,18 @@ public struct TransparentProxyConfiguration: Codable, Equatable, Sendable {
             && (dnsPort == nil || (1...65_535).contains(dnsPort ?? 0))
     }
 
+    /// Credentials usable for SOCKS5 username/password authentication.
+    ///
+    /// Both fields must be non-empty, matching `SOCKS5.usernamePasswordRequest` and
+    /// `credentials(fromAuthentication:)`; an empty password does not enable authentication.
+    public var authenticationCredentials: (username: String, password: String)? {
+        guard let proxyUsername, !proxyUsername.isEmpty,
+              let proxyPassword, !proxyPassword.isEmpty else { return nil }
+        return (proxyUsername, proxyPassword)
+    }
+
     public var usesAuthentication: Bool {
-        guard let proxyUsername, !proxyUsername.isEmpty else { return false }
-        return proxyPassword != nil
+        authenticationCredentials != nil
     }
 
     public var effectiveExcludedPIDs: Set<Int32> {

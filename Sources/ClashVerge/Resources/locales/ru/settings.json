@@ -24,30 +24,19 @@
       },
       "notifications": {
         "tunMode": {
-          "autoDisabled": "TUN Mode was disabled because the Network Extension is unavailable",
-          "autoDisableFailed": "Не удалось автоматически отключить режим TUN"
+          "autoDisabled": "Режим TUN был автоматически отключён, так как сетевое расширение недоступно или не одобрено"
         }
       }
     },
     "proxyControl": {
       "tooltips": {
         "systemProxy": "Разрешить изменение настроек прокси-сервера операционной системы. Если разрешение не удастся, измените настройки прокси-сервера операционной системы вручную",
-        "tunMode": "TUN (Network Extension) mode: transparently captures system TCP/UDP/DNS traffic through a macOS system extension, without a root helper or mihomo TUN device.",
-        "tunUnavailable": "TUN mode needs the Clash Verge Network Extension approved in System Settings → General → Login Items & Extensions → Network Extensions."
-      },
-      "actions": {
-        "installService": "Установить службу",
-        "uninstallService": "Удалить службу",
-        "switchToServiceMode": "Переключиться в режим службы"
+        "tunMode": "Режим TUN (Network Extension): прозрачно проксирует TCP-, UDP- и DNS-трафик через системное расширение macOS без root-помощника и TUN-устройства mihomo.",
+        "tunUnavailable": "Режим TUN и системный прокси не могут быть включены одновременно. Сначала отключите другой режим; для TUN также нужна подписанная сборка и одобрение сетевого расширения в разделе Системные настройки → Основные → Элементы входа и расширения → Сетевые расширения."
       },
       "fields": {
         "systemProxy": "Системный прокси",
         "tunMode": "Режим TUN"
-      },
-      "messages": {
-        "installedCheckProxy": "Служба установлена, ядро работает через неё. Проверьте переключатель системного прокси и повторите изменение, если оно не применилось.",
-        "installedCoreNotOnService": "Служба установлена, но ядро работает не через неё. Проверьте состояние ядра и повторите попытку.",
-        "installedProxyRestored": "Служба установлена, ядро работает через неё, и ваше изменение системного прокси применено."
       }
     },
     "externalController": {
@@ -244,8 +233,6 @@
           "proxyGroupsDisplayMode": "Режим отображения групп прокси",
           "showOutboundModesInline": "Показывать режимы исходящих соединений в строку",
           "commonTrayIcon": "Общий значок в трее",
-          "systemProxyTrayIcon": "Значок системного прокси в трее",
-          "tunTrayIcon": "Значок TUN в трее",
           "enableTrayIcon": "Показывать значок в трее",
           "enableTraySpeed": "Показывать скорость в трее",
           "pauseRenderTrafficStatsOnBlur": "При потере фокуса приостанавливать отрисовку статистики трафика"
@@ -281,8 +268,7 @@
       "fields": {
         "mixed": "Смешанный прокси-порт",
         "socks": "Порт SOCKS-прокси",
-        "http": "Порт HTTP(S)-прокси",
-        "redir": "Порт прозрачного прокси Redir"
+        "http": "Порт HTTP(S)-прокси"
       },
       "actions": {
         "random": "Случайный порт"
@@ -460,34 +446,15 @@
       }
     },
     "sysproxy": {
-      "title": "Настройка системного прокси",
       "fieldsets": {
         "currentStatus": "Текущий системный прокси"
       },
       "fields": {
-        "enableStatus": "Статус",
         "serverAddr": "Адрес сервера: ",
-        "pacUrl": "Адрес PAC: ",
-        "proxyHost": "Хост прокси",
-        "usePacMode": "Использовать режим PAC",
-        "proxyGuard": "Защита прокси",
-        "guardDuration": "Период защиты",
-        "alwaysUseDefaultBypass": "Всегда использовать стандартный обход",
-        "enableBypassCheck": "Проверять формат обхода прокси",
-        "proxyBypass": "Игнорируемые адреса: ",
-        "bypass": "Игнорируемые адреса: ",
-        "pacScriptContent": "Содержимое PAC-скрипта"
-      },
-      "tooltips": {
-        "proxyGuard": "Включите эту функцию, чтобы предотвратить изменение настроек системного прокси другим ПО"
+        "proxyBypass": "Игнорируемые адреса: "
       },
       "messages": {
-        "durationTooShort": "Продолжительность работы прокси-демона не может быть меньше 1 секунды",
-        "invalidBypass": "Неверный формат обхода",
         "invalidProxyHost": "Неверный формат хоста прокси"
-      },
-      "actions": {
-        "editPac": "Редактировать PAC"
       }
     },
     "tailscale": {
@@ -529,7 +496,6 @@
       "routes": "Additional device or subnet CIDRs",
       "acceptRoutes": "Accept advertised subnet routes for the listed destinations",
       "mode": "Private routing requires Rule mode. Global and Direct skip these rules.",
-      "tunHint": "Only traffic captured by Mihomo is routed. Enable TUN for apps and private addresses that bypass the system proxy. If this installs the service, save here again to sign in.",
       "conflict": "These ranges overlap local interfaces. Check for another VPN or the Tailscale app before continuing.",
       "override": "Use these routes",
       "starting": "Configuration saved. Starting Tailscale…",
@@ -539,29 +505,6 @@
       "approval": "Waiting for device approval by the network administrator.",
       "authorized": "Signed in. Waiting for Tailscale to finish connecting.",
       "unknown": "Connection unconfirmed. Check the core logs and test a device on your network."
-    },
-    "tun": {
-      "title": "Режим TUN",
-      "fields": {
-        "stack": "Стек",
-        "device": "Имя устройства",
-        "autoRoute": "Автоматическая маршрутизация",
-        "routeExcludeAddress": "Адреса, исключённые из маршрутизации",
-        "strictRoute": "Строгая маршрутизация",
-        "autoDetectInterface": "Автоопределение интерфейса",
-        "dnsHijack": "Перехват DNS",
-        "dnsMode": "Режим DNS",
-        "mtu": "MTU"
-      },
-      "tooltips": {
-        "dnsHijack": "Используйте запятую для разделения нескольких DNS-серверов",
-        "dnsMode": "В macOS при включённом DNS в режиме Fake-IP параметр Auto использует native; для hijack нужна Строгая маршрутизация в Windows или Автоматическое перенаправление в Linux"
-      },
-      "messages": {
-        "applied": "Настройки применены",
-        "invalidRouteExcludeAddress": "Введите корректный блок CIDR",
-        "routeExcludeAddressHint": "Поддерживаются только блоки CIDR IPv4/IPv6, например 192.168.0.0/16 или fd00::/8"
-      }
     },
     "dns": {
       "dialog": {
@@ -692,7 +635,6 @@
         "global": "Глобальный режим",
         "openOrCloseDashboard": "Открыть/закрыть панель управления",
         "toggleSystemProxy": "Включить/отключить системный прокси",
-        "toggleTunMode": "Включить/отключить режим TUN",
         "entryLightweightMode": "Войти в режим LightWeight",
         "direct": "Прямой режим",
         "reactivateProfiles": "Перезапустить профиль"
@@ -713,23 +655,11 @@
         "modeUpdateFailed": "Не удалось изменить режим прокси",
         "restartFailed": "Не удалось перезапустить ядро",
         "startFailed": "Не удалось запустить ядро",
-        "serviceCoreStopped": "Ядро, запущенное службой, неожиданно остановилось",
         "stopFailed": "Не удалось остановить ядро"
       },
-      "clashService": {
-        "installFailed": "Не удалось установить службу",
-        "uninstallFailed": "Не удалось удалить службу",
-        "reinstallFailed": "Не удалось переустановить службу",
-        "repairFailed": "Не удалось восстановить службу",
-        "sidecarFailed": "Не удалось продолжить в режиме Sidecar",
-        "coreAlreadyRunning": "Не удалось запустить ядро: процесс ядра уже работает. Закройте соответствующее приложение или завершите оставшийся процесс и повторите попытку. Если проблема сохраняется, перезагрузите компьютер."
-      },
       "sysproxy": {
-        "privilegeRequired": "Не удалось настроить системный прокси: macOS отклонил изменение из-за нехватки прав. Установите службу Clash Verge; администратор также может отключить требование пароля администратора для общесистемных настроек в дополнительных параметрах раздела «Системные настройки → Конфиденциальность и безопасность».",
         "directFallback": "Не удалось настроить системный прокси; трафик возвращён к прямому подключению.",
-        "guardStopped": "Страж системного прокси остановился после нескольких неудач подряд. Системный прокси больше не поддерживается автоматически.",
-        "sidecarWhileServiceReady": "Не удалось настроить системный прокси: служба Clash Verge готова, но ядро всё ещё работает в режиме Sidecar. Перезапустите ядро, чтобы переключиться в режим службы.",
-        "coreNotReady": "Не удалось включить системный прокси: ядро не запущено. Запустите ядро (или установите/восстановите службу Clash Verge) и повторите попытку."
+        "coreNotReady": "Не удалось включить системный прокси: ядро не готово. Подождите немного и повторите попытку или проверьте конфигурацию ядра."
       }
     },
     "notifications": {
@@ -742,14 +672,6 @@
         "coreFallback": "Mihomo Alpha больше не входит в состав приложения, поэтому выполнено переключение на ядро Mihomo. Чтобы загрузить его, выберите его снова в настройках ядра Clash.",
         "geoDataUpdated": "Файлы GeoData обновлены"
       },
-      "clashService": {
-        "appDataNotOwned": "Служба отказалась запускать ядро: на диске папка данных приложения принадлежит не вашей учётной записи (часто бывает, если домашняя папка находится на внешнем диске). Восстановление службы это не исправит. Выполните в терминале следующую команду и перезапустите приложение:",
-        "installSuccess": "Служба успешно установлена",
-        "permissionWritableReason": "Обычные учётные записи могут изменять файлы ядра или родительскую папку, поэтому служба отказалась запускать ядро с повышенными правами.",
-        "permissionRejectedReason": "Служба не смогла подтвердить безопасность файлов и папок ядра для запуска с повышенными правами.",
-        "sidecarFallback": "Служба не смогла запустить ядро. Работа продолжена в режиме Sidecar; служба по-прежнему недоступна.",
-        "uninstallSuccess": "Служба успешно удалена"
-      },
       "updater": {
         "withClashProxySuccess": "Обновление через Clash proxy выполнено успешно",
         "withClashProxyFailed": "Обновление не удалось даже через Clash proxy"
@@ -760,10 +682,6 @@
     "clash": {
       "stopping": "Остановка ядра...",
       "restarting": "Перезапуск ядра..."
-    },
-    "clashService": {
-      "installing": "Установка службы...",
-      "uninstalling": "Удаление службы..."
     }
   },
   "search": {

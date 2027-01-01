@@ -20,9 +20,18 @@ public enum DeepLinkParser {
     public static func parse(_ url: URL) -> Result? {
         let scheme = url.scheme?.lowercased() ?? ""
         guard scheme == "clash" || scheme == "clash-verge" else { return nil }
-        let absolute = url.absoluteString
-        guard let question = absolute.firstIndex(of: "?") else { return nil }
-        let rawQuery = String(absolute[absolute.index(after: question)...])
+
+        // Read the query independently from any `#fragment`.
+        let rawQuery: String
+        if let components = URLComponents(url: url, resolvingAgainstBaseURL: false),
+           let encodedQuery = components.percentEncodedQuery {
+            rawQuery = encodedQuery
+        } else if let query = url.query {
+            rawQuery = query
+        } else {
+            return nil
+        }
+        guard !rawQuery.isEmpty else { return nil }
         let lowerQuery = rawQuery.lowercased()
 
         // Match the outer `url=` parameter only at the start of the query or after `&`.
@@ -49,7 +58,13 @@ public enum DeepLinkParser {
             // decodable subscription URL; otherwise it belongs to the subscription itself.
             let candidate = String(targetRaw[..<separator.lowerBound])
             if decodeUntilValidURL(candidate) != nil {
-                trailingName = String(targetRaw[separator.upperBound...])
+                let remainder = String(targetRaw[separator.upperBound...])
+                // The outer name value ends at the next `&` parameter.
+                if let nextParameter = remainder.firstIndex(of: "&") {
+                    trailingName = String(remainder[..<nextParameter])
+                } else {
+                    trailingName = remainder
+                }
                 targetRaw = candidate
             }
         }
@@ -57,7 +72,7 @@ public enum DeepLinkParser {
         guard let subscription = decodeUntilValidURL(targetRaw) else { return nil }
         let rawName = prefixName ?? trailingName
         let name = rawName.flatMap { value -> String? in
-            let decoded = (value.removingPercentEncoding ?? value).trimmingCharacters(in: .whitespacesAndNewlines)
+            let decoded = formDecode(value).trimmingCharacters(in: .whitespacesAndNewlines)
             return decoded.isEmpty ? nil : decoded
         }
         return Result(subscriptionURL: subscription, name: name)
@@ -69,10 +84,17 @@ public enum DeepLinkParser {
         for part in trimmed.split(separator: "&", omittingEmptySubsequences: true) {
             let item = String(part)
             if item.lowercased().hasPrefix("name=") {
-                return String(item.dropFirst("name=".count))
+                let value = String(item.dropFirst("name=".count))
+                return value
             }
         }
         return nil
+    }
+
+    /// Query-string form decoding: `+` means space, then percent escapes are decoded once.
+    private static func formDecode(_ value: String) -> String {
+        let plusDecoded = value.replacingOccurrences(of: "+", with: " ")
+        return plusDecoded.removingPercentEncoding ?? plusDecoded
     }
 
     /// Decodes just enough times to obtain a valid HTTP(S) URL, preserving percent-escapes
@@ -81,6 +103,8 @@ public enum DeepLinkParser {
         var candidate = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         for _ in 0...3 {
             if isValidHTTPURL(candidate) { return candidate }
+            // The target URL is percent-encoded, not form-encoded: keep literal `+`
+            // characters (they are valid in URL paths and query strings).
             guard let decoded = candidate.removingPercentEncoding, decoded != candidate else { break }
             candidate = decoded
         }

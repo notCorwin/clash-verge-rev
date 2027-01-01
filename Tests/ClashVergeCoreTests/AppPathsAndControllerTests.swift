@@ -1,6 +1,9 @@
 import XCTest
 import Foundation
+import NetworkExtension
+import SystemExtensions
 @testable import ClashVergeCore
+import ClashVergeTunnelShared
 
 final class AppPathsAndControllerTests: XCTestCase {
     func testLocateCorePrefersUserChosenBinaryOverDownloadedBuilds() throws {
@@ -16,7 +19,7 @@ final class AppPathsAndControllerTests: XCTestCase {
         let chosen = paths.coreDirectory.appendingPathComponent("mihomo")
         let downloaded = paths.downloadedCoresDirectory.appendingPathComponent("verge-mihomo")
         for url in [chosen, downloaded] {
-            try "#!/bin/sh\n".write(to: url, atomically: true, encoding: .utf8)
+            try FileManager.default.copyItem(at: URL(fileURLWithPath: "/bin/echo"), to: url)
             try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: url.path)
         }
         let located = try XCTUnwrap(paths.locateCore(named: "verge-mihomo"))
@@ -112,6 +115,222 @@ final class AppPathsAndControllerTests: XCTestCase {
         let store = ConfigStore(paths: AppPaths(home: root, isDevelopment: true))
         XCTAssertNil(store.safeProfileURL(named: "../escape.yaml"))
         XCTAssertThrowsError(try store.writeProfileFile("../escape.yaml", contents: "x"))
+    }
+
+    func testNetworkExtensionStatusMapping() {
+        XCTAssertEqual(NetworkExtensionController.mapStatus(.connected, isEnabled: true), .active)
+        XCTAssertEqual(NetworkExtensionController.mapStatus(.reasserting, isEnabled: true), .active)
+        XCTAssertEqual(NetworkExtensionController.mapStatus(.connecting, isEnabled: true), .activating)
+        XCTAssertEqual(NetworkExtensionController.mapStatus(.disconnecting, isEnabled: true), .activating)
+        XCTAssertEqual(NetworkExtensionController.mapStatus(.disconnected, isEnabled: true), .inactive)
+        XCTAssertEqual(NetworkExtensionController.mapStatus(.invalid, isEnabled: true), .inactive)
+        XCTAssertEqual(NetworkExtensionController.mapStatus(.connected, isEnabled: false), .inactive)
+    }
+
+    func testNetworkExtensionErrorMapping() {
+        func map(_ code: OSSystemExtensionError.Code) -> NetworkExtensionError {
+            let error = NSError(domain: OSSystemExtensionErrorDomain, code: code.rawValue, userInfo: nil)
+            return NetworkExtensionController.mapActivationError(error)
+        }
+        XCTAssertEqual(map(.missingEntitlement), .missingEntitlement)
+        XCTAssertEqual(map(.unsupportedParentBundleLocation), .unsupportedBundleLocation)
+        XCTAssertEqual(map(.extensionNotFound), .extensionNotFound)
+        XCTAssertEqual(map(.codeSignatureInvalid), .invalidSignature)
+        XCTAssertEqual(map(.validationFailed), .invalidSignature)
+        XCTAssertEqual(map(.forbiddenBySystemPolicy), .forbiddenByPolicy)
+        XCTAssertEqual(map(.authorizationRequired), .needsApproval)
+        if case .activationFailed = map(.requestCanceled) {} else {
+            XCTFail("requestCanceled should map to activationFailed")
+        }
+        if case .activationFailed = map(.requestSuperseded) {} else {
+            XCTFail("requestSuperseded should map to activationFailed")
+        }
+        if case .activationFailed = map(.unknown) {} else {
+            XCTFail("unknown should map to activationFailed")
+        }
+        let passthrough = NetworkExtensionController.mapActivationError(NetworkExtensionError.activationTimedOut)
+        XCTAssertEqual(passthrough, .activationTimedOut)
+    }
+
+    func testNetworkExtensionErrorStates() {
+        XCTAssertEqual(NetworkExtensionController.state(for: .needsApproval), .needsApproval)
+        if case .failed(let message) = NetworkExtensionController.state(for: .activationTimedOut) {
+            XCTAssertFalse(message.isEmpty)
+        } else {
+            XCTFail("activation timeout must map to a failed state, not needsApproval")
+        }
+        XCTAssertTrue(NetworkExtensionState.active.isActive)
+        XCTAssertFalse(NetworkExtensionState.activating.isActive)
+        XCTAssertTrue(NetworkExtensionState.activating.isBusy)
+        XCTAssertTrue(NetworkExtensionState.needsApproval.isBusy)
+        XCTAssertFalse(NetworkExtensionState.inactive.isBusy)
+        XCTAssertFalse(NetworkExtensionError.needsApproval.errorDescription?.isEmpty ?? true)
+        XCTAssertFalse(NetworkExtensionError.activationTimedOut.errorDescription?.isEmpty ?? true)
+    }
+
+    func testNetworkExtensionControllerStartsAtGenerationZero() {
+        let controller = NetworkExtensionController(extensionBundleIdentifier: "test.extension")
+        XCTAssertEqual(controller.currentGeneration, 0)
+        XCTAssertEqual(controller.extensionBundleIdentifier, "test.extension")
+    }
+
+    func testNetworkExtensionActivationTimeoutIsNotApproval() {
+        XCTAssertEqual(NetworkExtensionController.timeoutError(awaitingApproval: false), .activationTimedOut)
+        XCTAssertEqual(NetworkExtensionController.timeoutError(awaitingApproval: true), .needsApproval)
+        if case .failed = NetworkExtensionController.state(for: NetworkExtensionController.timeoutError(awaitingApproval: false)) {
+            // expected
+        } else {
+            XCTFail("plain activation timeout must map to .failed")
+        }
+        XCTAssertEqual(
+            NetworkExtensionController.state(for: NetworkExtensionController.timeoutError(awaitingApproval: true)),
+            .needsApproval
+        )
+    }
+
+    func testNetworkExtensionInvalidStartAdvancesGeneration() async {
+        let controller = NetworkExtensionController(extensionBundleIdentifier: "test.extension")
+        let invalid = TransparentProxyConfiguration(proxyPort: 0)
+        XCTAssertFalse(invalid.isValid)
+        do {
+            try await controller.start(configuration: invalid)
+            XCTFail("invalid configuration should throw")
+        } catch let error as NetworkExtensionError {
+            XCTAssertEqual(error, .invalidConfiguration)
+        } catch {
+            XCTFail("unexpected error: \(error)")
+        }
+        XCTAssertEqual(controller.currentGeneration, 1)
+        do {
+            try await controller.start(configuration: invalid)
+            XCTFail("invalid configuration should throw")
+        } catch let error as NetworkExtensionError {
+            XCTAssertEqual(error, .invalidConfiguration)
+        } catch {
+            XCTFail("unexpected error: \(error)")
+        }
+        XCTAssertEqual(controller.currentGeneration, 2)
+    }
+
+    private final class FakeNEConnectionState: @unchecked Sendable {
+        private let lock = NSLock()
+        private var current = Date(timeIntervalSince1970: 0)
+        private var connectionStatus: NEVPNStatus = .disconnected
+        private var stops = 0
+
+        var now: Date {
+            lock.lock(); defer { lock.unlock() }
+            return current
+        }
+
+        var status: NEVPNStatus {
+            get {
+                lock.lock(); defer { lock.unlock() }
+                return connectionStatus
+            }
+            set {
+                lock.lock(); connectionStatus = newValue; lock.unlock()
+            }
+        }
+
+        var stopCalls: Int {
+            lock.lock(); defer { lock.unlock() }
+            return stops
+        }
+
+        @discardableResult
+        func recordStop() -> Int {
+            lock.lock(); defer { lock.unlock() }
+            stops += 1
+            return stops
+        }
+
+        func advance(_ seconds: TimeInterval) -> Date {
+            lock.lock(); defer { lock.unlock() }
+            current = current.addingTimeInterval(seconds)
+            return current
+        }
+    }
+
+    func testStopStartedConnectionStopsRacingStartAfterTransientDisconnect() async {
+        let state = FakeNEConnectionState()
+        let result = await NetworkExtensionController.stopStartedConnection(
+            status: { state.status },
+            stop: {
+                let count = state.recordStop()
+                if count == 1 {
+                    // Immediately after startVPNTunnel + stop the old status is still visible.
+                    state.status = .disconnected
+                } else if count == 2 {
+                    state.status = .disconnecting
+                } else {
+                    state.status = .disconnected
+                }
+            },
+            now: { state.now },
+            sleep: { _ in
+                let now = state.advance(0.1)
+                let elapsed = now.timeIntervalSince1970
+                if state.stopCalls >= 2 && elapsed >= 0.4 {
+                    state.status = .disconnected
+                } else if state.stopCalls >= 2 && elapsed >= 0.3 {
+                    state.status = .disconnecting
+                } else if state.stopCalls >= 1 && elapsed >= 0.2 {
+                    state.status = .connecting
+                }
+            },
+            timeout: 2,
+            gracePeriod: 1
+        )
+        XCTAssertTrue(result)
+        XCTAssertGreaterThanOrEqual(state.stopCalls, 2)
+        XCTAssertEqual(state.status, .disconnected)
+    }
+
+    func testStopStartedConnectionCallsStopEvenWhenInitiallyDisconnected() async {
+        let state = FakeNEConnectionState()
+        let result = await NetworkExtensionController.stopStartedConnection(
+            status: { state.status },
+            stop: { state.recordStop() },
+            now: { state.now },
+            sleep: { _ in _ = state.advance(0.1) },
+            timeout: 2,
+            gracePeriod: 0.3
+        )
+        XCTAssertTrue(result)
+        XCTAssertGreaterThanOrEqual(state.stopCalls, 1)
+        XCTAssertGreaterThanOrEqual(state.now.timeIntervalSince1970, 0.3)
+    }
+
+    func testStopStartedConnectionTimesOutWhenConnectedNeverStops() async {
+        let state = FakeNEConnectionState()
+        state.status = .connected
+        let result = await NetworkExtensionController.stopStartedConnection(
+            status: { state.status },
+            stop: { state.recordStop() },
+            now: { state.now },
+            sleep: { _ in _ = state.advance(0.1) },
+            timeout: 0.5,
+            gracePeriod: 1
+        )
+        XCTAssertFalse(result)
+        XCTAssertGreaterThanOrEqual(state.stopCalls, 1)
+    }
+
+    func testProviderConfigurationSanitizationRemovesCredentials() {
+        let raw: [String: Any] = [
+            "proxyHost": "127.0.0.1",
+            "proxyPort": 7897,
+            "proxyUsername": "user",
+            "proxyPassword": "secret",
+            "dnsPort": 10553,
+        ]
+        let sanitized = NetworkExtensionController.sanitizedProviderConfiguration(raw)
+        XCTAssertNil(sanitized["proxyUsername"])
+        XCTAssertNil(sanitized["proxyPassword"])
+        XCTAssertEqual(sanitized["proxyHost"] as? String, "127.0.0.1")
+        XCTAssertEqual(sanitized["proxyPort"] as? Int, 7897)
+        XCTAssertEqual(sanitized["dnsPort"] as? Int, 10553)
     }
 
     func testSchedulingDateArithmeticDoesNotOverflow() async throws {

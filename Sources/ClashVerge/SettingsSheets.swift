@@ -3,6 +3,42 @@ import SwiftUI
 import ClashVergeCore
 import ClashVergeTunnelShared
 
+// MARK: - Localized formatting
+
+enum SettingsFormatting {
+    static func number(_ value: Int, locale: Locale) -> String {
+        let formatter = NumberFormatter()
+        formatter.locale = locale
+        formatter.numberStyle = .decimal
+        return formatter.string(from: NSNumber(value: value)) ?? String(value)
+    }
+
+    static func dateTime(_ date: Date?, locale: Locale) -> String {
+        guard let date else { return "—" }
+        let formatter = DateFormatter()
+        formatter.locale = locale
+        formatter.dateStyle = .medium
+        formatter.timeStyle = .short
+        return formatter.string(from: date)
+    }
+
+    static func relative(_ date: Date?, locale: Locale) -> String {
+        guard let date else { return "—" }
+        let formatter = RelativeDateTimeFormatter()
+        formatter.locale = locale
+        formatter.unitsStyle = .abbreviated
+        return formatter.localizedString(for: date, relativeTo: Date())
+    }
+
+    static func bytes(_ value: Int64, locale: Locale) -> String {
+        value.formatted(.byteCount(style: .binary).locale(locale))
+    }
+
+    static func bytes(_ value: Int, locale: Locale) -> String {
+        bytes(Int64(value), locale: locale)
+    }
+}
+
 // MARK: - Shared field
 
 struct SettingsField<Content: View>: View {
@@ -33,10 +69,8 @@ struct PortSettingsSheet: View {
     @State private var mixed = ""
     @State private var socks = ""
     @State private var http = ""
-    @State private var redir = ""
     @State private var socksEnabled = false
     @State private var httpEnabled = false
-    @State private var redirEnabled = false
     @State private var saving = false
     @State private var localError: String?
     @State private var loaded = false
@@ -46,22 +80,27 @@ struct PortSettingsSheet: View {
             VStack(alignment: .leading, spacing: 12) {
                 HStack(alignment: .bottom, spacing: 10) {
                     SettingsField(l10n.t("native.settings.verge.portMixed")) {
-                        TextField("7897", text: $mixed).textFieldStyle(.roundedBorder).frame(width: 95)
+                        TextField("7897", text: $mixed)
+                            .textFieldStyle(.roundedBorder)
+                            .frame(width: 95)
+                            .accessibilityLabel(Text(l10n.t("native.settings.verge.portMixed")))
                     }
                     SettingsField(l10n.t("native.settings.verge.portSocks")) {
-                        TextField("7898", text: $socks).textFieldStyle(.roundedBorder).frame(width: 95)
+                        TextField("7898", text: $socks)
+                            .textFieldStyle(.roundedBorder)
+                            .frame(width: 95)
+                            .accessibilityLabel(Text(l10n.t("native.settings.verge.portSocks")))
                     }
                     SettingsField(l10n.t("native.settings.verge.portHTTP")) {
-                        TextField("7899", text: $http).textFieldStyle(.roundedBorder).frame(width: 95)
-                    }
-                    SettingsField(l10n.t("native.settings.verge.portRedir")) {
-                        TextField("7895", text: $redir).textFieldStyle(.roundedBorder).frame(width: 95)
+                        TextField("7899", text: $http)
+                            .textFieldStyle(.roundedBorder)
+                            .frame(width: 95)
+                            .accessibilityLabel(Text(l10n.t("native.settings.verge.portHTTP")))
                     }
                 }
                 VStack(alignment: .leading, spacing: 8) {
                     Toggle(l10n.t("native.settings.verge.portSocks") + " · " + l10n.t("native.settings.verge.enabled"), isOn: $socksEnabled)
                     Toggle(l10n.t("native.settings.verge.portHTTP") + " · " + l10n.t("native.settings.verge.enabled"), isOn: $httpEnabled)
-                    Toggle(l10n.t("native.settings.verge.portRedir") + " · " + l10n.t("native.settings.verge.enabled"), isOn: $redirEnabled)
                 }
                 .toggleStyle(.switch)
                 .controlSize(.small)
@@ -77,7 +116,6 @@ struct PortSettingsSheet: View {
                     mixed = String(next())
                     socks = String(next())
                     http = String(next())
-                    redir = String(next())
                 }
                 .buttonStyle(.verge())
                 if let localError { ErrorBanner(message: localError) }
@@ -88,14 +126,15 @@ struct PortSettingsSheet: View {
                 primaryDisabled: saving || model.isApplyingConfig,
                 onCancel: { dismiss() },
                 onPrimary: {
-                    guard let m = Int(mixed), let s = Int(socks), let h = Int(http), let r = Int(redir) else {
+                    guard !saving else { return }
+                    guard let m = Int(mixed), let s = Int(socks), let h = Int(http) else {
                         localError = l10n.t("settings.modals.clashPort.messages.invalidPort")
                         return
                     }
                     saving = true
                     localError = nil
                     Task {
-                        let ok = await model.applyPortSettings(mixed: m, socks: s, http: h, redir: r, socksEnabled: socksEnabled, httpEnabled: httpEnabled, redirEnabled: redirEnabled)
+                        let ok = await model.applyPortSettings(mixed: m, socks: s, http: h, socksEnabled: socksEnabled, httpEnabled: httpEnabled)
                         saving = false
                         if ok { dismiss() } else { localError = model.lastErrorMessage ?? l10n.t("settings.modals.clashPort.messages.saveFailed") }
                     }
@@ -108,10 +147,8 @@ struct PortSettingsSheet: View {
             mixed = String(model.clash.mixedPort)
             socks = String(model.verge.vergeSocksPort)
             http = String(model.verge.vergePort)
-            redir = String(model.verge.vergeRedirPort)
             socksEnabled = model.verge.vergeSocksEnabled
             httpEnabled = model.verge.vergeHttpEnabled
-            redirEnabled = model.verge.vergeRedirEnabled
         }
     }
 }
@@ -140,12 +177,14 @@ struct ExternalControllerSheet: View {
                     TextField("127.0.0.1:9097", text: $address)
                         .textFieldStyle(.roundedBorder)
                         .font(.system(size: 12.5, design: .monospaced))
+                        .accessibilityLabel(Text(l10n.t("native.settings.verge.controllerAddress")))
                 }
                 SettingsField(l10n.t("native.settings.verge.controllerSecret")) {
                     HStack(spacing: 7) {
                         TextField("", text: $secret)
                             .textFieldStyle(.roundedBorder)
                             .font(.system(size: 12.5, design: .monospaced))
+                            .accessibilityLabel(Text(l10n.t("native.settings.verge.controllerSecret")))
                         Button {
                             model.copyToClipboard(secret, toast: l10n.t("native.common.copied"))
                         } label: {
@@ -154,6 +193,8 @@ struct ExternalControllerSheet: View {
                                 .frame(width: 22, height: 22)
                         }
                         .buttonStyle(.verge())
+                        .help(l10n.t("native.common.copy"))
+                        .accessibilityLabel(Text(l10n.t("native.common.copy")))
                     }
                 }
                 if let localError { ErrorBanner(message: localError) }
@@ -164,6 +205,7 @@ struct ExternalControllerSheet: View {
                 primaryDisabled: saving || model.isApplyingConfig,
                 onCancel: { dismiss() },
                 onPrimary: {
+                    guard !saving else { return }
                     saving = true
                     localError = nil
                     Task {
@@ -201,6 +243,7 @@ struct WebUISheet: View {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 12) {
                         CodeEditor(text: $text, minHeight: 160)
+                            .accessibilityLabel(Text(l10n.t("native.settings.verge.webUIList")))
                         if let localError { ErrorBanner(message: localError) }
                         if !model.verge.webUIList.isEmpty {
                             VStack(alignment: .leading, spacing: 6) {
@@ -241,6 +284,7 @@ struct WebUISheet: View {
                 primaryDisabled: saving,
                 onCancel: { dismiss() },
                 onPrimary: {
+                    guard !saving else { return }
                     saving = true
                     localError = nil
                     let urls = text.split(separator: "\n").map { String($0) }
@@ -286,6 +330,7 @@ struct DNSSettingsSheet: View {
                     }
                 }
                 CodeEditor(text: $content, minHeight: 350)
+                    .accessibilityLabel(Text(l10n.t("settings.sections.clash.form.fields.dnsOverwrite")))
                 if let localError { ErrorBanner(message: localError) }
                 Text(l10n.t("settings.modals.dns.dialog.warning"))
                     .font(.system(size: 11))
@@ -297,6 +342,7 @@ struct DNSSettingsSheet: View {
                 primaryDisabled: saving || model.currentProfile == nil,
                 onCancel: { dismiss() },
                 onPrimary: {
+                    guard !saving else { return }
                     saving = true
                     localError = nil
                     Task {
@@ -318,6 +364,39 @@ struct DNSSettingsSheet: View {
 }
 
 // MARK: - TUN
+
+/// `NetworkExtensionError` exposes only English `errorDescription` strings from the core module.
+/// Map the known messages to localised catalogue entries without changing the core API.
+@MainActor
+private enum NetworkExtensionErrorLocalization {
+    private static let exactMessages: [(raw: String, key: String)] = [
+        ("The Network Extension configuration is invalid.", "native.settings.verge.networkExtensionErrorInvalidConfiguration"),
+        ("Clash Verge needs to be approved in System Settings → General → Login Items & Extensions → Network Extensions, then enable TUN Mode again.", "native.settings.verge.networkExtensionErrorNeedsApproval"),
+        ("This build is not authorized to use Network Extension. Sign the app and its network extension with the Network Extension entitlement and matching provisioning profiles.", "native.settings.verge.networkExtensionErrorMissingEntitlement"),
+        ("Move Clash Verge to /Applications before enabling TUN Mode so macOS can install the network extension.", "native.settings.verge.networkExtensionErrorUnsupportedBundleLocation"),
+        ("The bundled network extension is missing. Rebuild the app with the network extension target.", "native.settings.verge.networkExtensionErrorExtensionNotFound"),
+        ("The network extension signature is invalid or its provisioning profile does not match.", "native.settings.verge.networkExtensionErrorInvalidSignature"),
+        ("macOS policy does not allow this network extension to be activated.", "native.settings.verge.networkExtensionErrorForbiddenByPolicy"),
+        ("The network extension will become available after the next restart.", "native.settings.verge.networkExtensionErrorActivationRequiresReboot"),
+        ("The network extension activation request timed out.", "native.settings.verge.networkExtensionErrorActivationTimedOut"),
+        ("The network extension did not become active in time.", "native.settings.verge.networkExtensionErrorConnectionTimedOut"),
+        ("The network extension did not stop in time.", "native.settings.verge.networkExtensionErrorDisconnectTimedOut"),
+    ]
+
+    static func localize(_ message: String, l10n: Localization) -> String {
+        let trimmed = message.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return message }
+        for entry in exactMessages where trimmed == entry.raw {
+            return l10n.t(entry.key)
+        }
+        let activationPrefix = "Could not activate the network extension: "
+        if trimmed.hasPrefix(activationPrefix) {
+            let detail = String(trimmed.dropFirst(activationPrefix.count))
+            return l10n.t("native.settings.verge.networkExtensionErrorActivationFailed", ["message": detail])
+        }
+        return message
+    }
+}
 
 struct TunSettingsSheet: View {
     @EnvironmentObject private var model: AppModel
@@ -343,10 +422,20 @@ struct TunSettingsSheet: View {
         }
     }
 
+    private var dnsPort: Int {
+        TunnelConstants.dnsPort(isDevelopment: model.paths.isDevelopment)
+    }
+
     private var hintText: String {
         let base = l10n.t("native.settings.verge.networkExtensionHint")
-        let dnsPort = TunnelConstants.dnsPort(isDevelopment: model.paths.isDevelopment)
-        return base + "\n\n" + String(format: l10n.t("native.settings.verge.networkExtensionDNSActive"), dnsPort)
+        // DNS forwarding is only actually active when the running tunnel exposes a DNS port.
+        let activeDNSPort = model.activeTUNDNSPort
+        let dnsKey = activeDNSPort == nil
+            ? "native.settings.verge.networkExtensionDNSInactive"
+            : "native.settings.verge.networkExtensionDNSActive"
+        let displayPort = activeDNSPort ?? dnsPort
+        let dns = l10n.t(dnsKey, ["port": String(displayPort)])
+        return base + "\n\n" + dns
     }
 
     var body: some View {
@@ -359,7 +448,7 @@ struct TunSettingsSheet: View {
                     Badge(text: statusText, tone: statusTone)
                 }
                 if case .failed(let message) = model.networkExtensionState {
-                    ErrorBanner(message: message)
+                    ErrorBanner(message: NetworkExtensionErrorLocalization.localize(message, l10n: l10n))
                 }
                 Text(hintText)
                     .font(.system(size: 12.5))
@@ -384,8 +473,17 @@ struct TunSettingsSheet: View {
                 .buttonStyle(.verge())
             }
             .padding(22)
-            .onAppear {
-                Task { await model.refreshNetworkExtensionStatus() }
+            .task {
+                await model.refreshNetworkExtensionStatus()
+                while !Task.isCancelled {
+                    try? await Task.sleep(nanoseconds: 2_000_000_000)
+                    if Task.isCancelled { break }
+                    // While active, controller status notifications keep the model current;
+                    // poll only transient states (e.g. waiting for System Settings approval).
+                    if !model.networkExtensionState.isActive {
+                        await model.refreshNetworkExtensionStatus()
+                    }
+                }
             }
         }
     }
@@ -423,6 +521,7 @@ struct SystemProxySettingsSheet: View {
                     TextField("127.0.0.1", text: $host)
                         .textFieldStyle(.roundedBorder)
                         .font(.system(size: 12.5, design: .monospaced))
+                        .accessibilityLabel(Text(l10n.t("native.settings.verge.proxyHost")))
                 }
                 Toggle(l10n.t("native.settings.verge.useDefaultBypass"), isOn: $useDefaultBypass)
                     .toggleStyle(.switch)
@@ -432,6 +531,7 @@ struct SystemProxySettingsSheet: View {
                     TextField(l10n.t("native.common.none"), text: $bypass)
                         .textFieldStyle(.roundedBorder)
                         .font(.system(size: 12, design: .monospaced))
+                        .accessibilityLabel(Text(l10n.t("native.settings.verge.bypass")))
                 }
                 Text(ClashDefaults.defaultBypass)
                     .font(.system(size: 10.5, design: .monospaced))
@@ -446,6 +546,7 @@ struct SystemProxySettingsSheet: View {
                 primaryDisabled: saving,
                 onCancel: { dismiss() },
                 onPrimary: {
+                    guard !saving else { return }
                     saving = true
                     localError = nil
                     Task {
@@ -473,6 +574,7 @@ struct ThemeSettingsSheet: View {
     @EnvironmentObject private var l10n: Localization
     @Environment(\.dismiss) private var dismiss
     @State private var hex = ""
+    @State private var saving = false
     @State private var localError: String?
     @State private var loaded = false
 
@@ -490,6 +592,7 @@ struct ThemeSettingsSheet: View {
                         TextField(l10n.t("native.settings.verge.colorHex"), text: $hex)
                             .textFieldStyle(.roundedBorder)
                             .font(.system(size: 12.5, design: .monospaced))
+                            .accessibilityLabel(Text(l10n.t("native.settings.verge.primaryColor")))
                     }
                 }
                 HStack(spacing: 9) {
@@ -508,6 +611,8 @@ struct ThemeSettingsSheet: View {
                                 .overlay(Circle().strokeBorder(Color.vergeBorder, lineWidth: 1))
                         }
                         .buttonStyle(.plain)
+                        .accessibilityLabel(Text("\(l10n.t("native.settings.verge.primaryColor")) \(preset)"))
+                        .accessibilityAddTraits(hex.caseInsensitiveCompare(preset) == .orderedSame ? .isSelected : [])
                     }
                     Spacer()
                 }
@@ -519,9 +624,11 @@ struct ThemeSettingsSheet: View {
             }
             .padding(22)
             SheetFooter(
-                primaryTitle: l10n.t("shared.actions.save"),
+                primaryTitle: saving ? l10n.t("native.common.working") : l10n.t("shared.actions.save"),
+                primaryDisabled: saving,
                 onCancel: { dismiss() },
                 onPrimary: {
+                    guard !saving else { return }
                     let trimmed = hex.trimmingCharacters(in: .whitespacesAndNewlines)
                     if !trimmed.isEmpty, Color(hex: trimmed) == nil {
                         localError = l10n.t("native.settings.verge.colorInvalid")
@@ -533,8 +640,11 @@ struct ThemeSettingsSheet: View {
                     } else {
                         copy.themeSetting.primaryColor = trimmed.hasPrefix("#") ? trimmed : "#\(trimmed)"
                     }
+                    saving = true
+                    localError = nil
                     Task {
                         let ok = await model.commitVerge(copy)
+                        saving = false
                         if ok { dismiss() } else { localError = model.lastErrorMessage ?? l10n.t("shared.feedback.errors.unexpected") }
                     }
                 }
@@ -559,6 +669,7 @@ struct LayoutSettingsSheet: View {
     @State private var collapseNavbar = false
     @State private var traySpeed = false
     @State private var layoutColumn = 0
+    @State private var saving = false
     @State private var localError: String?
     @State private var loaded = false
 
@@ -575,12 +686,12 @@ struct LayoutSettingsSheet: View {
                 .controlSize(.small)
                 .font(.system(size: 12.5))
                 Divider().opacity(0.6)
-                Stepper(value: $layoutColumn, in: 0...6) {
+                Stepper(value: $layoutColumn, in: 0...5) {
                     HStack {
                         Text(l10n.t("native.settings.verge.layoutColumns"))
                             .font(.system(size: 12.5))
                         Spacer()
-                        Text(layoutColumn == 0 ? l10n.t("settings.modals.misc.options.proxyLayoutColumns.auto") : "\(layoutColumn)")
+                        Text(layoutColumn == 0 ? l10n.t("settings.modals.misc.options.proxyLayoutColumns.auto") : SettingsFormatting.number(layoutColumn, locale: l10n.locale))
                             .font(.system(size: 12, weight: .medium, design: .monospaced))
                             .foregroundStyle(Color.vergeTextSecondary)
                     }
@@ -589,17 +700,22 @@ struct LayoutSettingsSheet: View {
             }
             .padding(22)
             SheetFooter(
-                primaryTitle: l10n.t("shared.actions.save"),
+                primaryTitle: saving ? l10n.t("native.common.working") : l10n.t("shared.actions.save"),
+                primaryDisabled: saving,
                 onCancel: { dismiss() },
                 onPrimary: {
+                    guard !saving else { return }
                     var copy = model.verge
                     copy.trafficGraph = trafficGraph
                     copy.enableMemoryUsage = memoryUsage
                     copy.collapseNavbar = collapseNavbar
                     copy.enableTraySpeed = traySpeed
                     copy.proxyLayoutColumn = layoutColumn
+                    saving = true
+                    localError = nil
                     Task {
                         let ok = await model.commitVerge(copy)
+                        saving = false
                         if ok { dismiss() } else { localError = model.lastErrorMessage ?? l10n.t("shared.feedback.errors.unexpected") }
                     }
                 }
@@ -612,7 +728,9 @@ struct LayoutSettingsSheet: View {
             memoryUsage = model.verge.enableMemoryUsage
             collapseNavbar = model.verge.collapseNavbar
             traySpeed = model.verge.enableTraySpeed
-            layoutColumn = model.verge.proxyLayoutColumn
+            // Legacy `6` (and any out-of-range value) means adaptive layout, shown as 0 = auto.
+            let storedColumns = model.verge.proxyLayoutColumn
+            layoutColumn = (1...5).contains(storedColumns) ? storedColumns : 0
         }
     }
 }
@@ -628,6 +746,7 @@ struct MiscSettingsSheet: View {
     @State private var builtinEnhanced = true
     @State private var latencyURL = ""
     @State private var latencyTimeout = "5000"
+    @State private var saving = false
     @State private var localError: String?
     @State private var loaded = false
 
@@ -648,11 +767,13 @@ struct MiscSettingsSheet: View {
                         TextField(ClashDefaults.latencyTestURL, text: $latencyURL)
                             .textFieldStyle(.roundedBorder)
                             .font(.system(size: 12, design: .monospaced))
+                            .accessibilityLabel(Text(l10n.t("native.settings.verge.miscLatencyURL")))
                     }
                     SettingsField(l10n.t("native.settings.verge.miscLatencyTimeout")) {
                         TextField("5000", text: $latencyTimeout)
                             .textFieldStyle(.roundedBorder)
                             .frame(width: 110)
+                            .accessibilityLabel(Text(l10n.t("native.settings.verge.miscLatencyTimeout")))
                     }
                     if let localError { ErrorBanner(message: localError) }
                     Text(l10n.t("native.settings.verge.restartHint"))
@@ -663,9 +784,11 @@ struct MiscSettingsSheet: View {
             }
             .frame(maxHeight: 440)
             SheetFooter(
-                primaryTitle: l10n.t("shared.actions.save"),
+                primaryTitle: saving ? l10n.t("native.common.working") : l10n.t("shared.actions.save"),
+                primaryDisabled: saving,
                 onCancel: { dismiss() },
                 onPrimary: {
+                    guard !saving else { return }
                     let trimmedURL = latencyURL.trimmingCharacters(in: .whitespacesAndNewlines)
                     let loweredURL = trimmedURL.lowercased()
                     if !trimmedURL.isEmpty, !(loweredURL.hasPrefix("http://") || loweredURL.hasPrefix("https://")) {
@@ -683,10 +806,17 @@ struct MiscSettingsSheet: View {
                     copy.enableBuiltinEnhanced = builtinEnhanced
                     copy.defaultLatencyTest = trimmedURL.isEmpty ? ClashDefaults.latencyTestURL : trimmedURL
                     copy.defaultLatencyTimeout = timeout
+                    saving = true
+                    localError = nil
                     Task {
                         let ok = await model.commitVerge(copy)
-                        guard ok else { localError = model.lastErrorMessage ?? l10n.t("shared.feedback.errors.unexpected"); return }
+                        guard ok else {
+                            saving = false
+                            localError = model.lastErrorMessage ?? l10n.t("shared.feedback.errors.unexpected")
+                            return
+                        }
                         if builtinChanged, model.isCoreRunning { _ = await model.applyConfiguration() }
+                        saving = false
                         dismiss()
                     }
                 }
@@ -772,6 +902,7 @@ struct TunnelsSheet: View {
         SheetChrome(title: l10n.t("native.settings.clash.tunnels"), subtitle: l10n.t("native.settings.clash.tunnelsHint"), width: 620) {
             VStack(alignment: .leading, spacing: 12) {
                 CodeEditor(text: $text, minHeight: 320)
+                    .accessibilityLabel(Text(l10n.t("native.settings.clash.tunnels")))
                 if let localError { ErrorBanner(message: localError) }
             }
             .padding(22)
@@ -780,6 +911,7 @@ struct TunnelsSheet: View {
                 primaryDisabled: saving,
                 onCancel: { dismiss() },
                 onPrimary: {
+                    guard !saving else { return }
                     saving = true
                     localError = nil
                     Task {
@@ -834,15 +966,23 @@ struct BackupSettingsSheet: View {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 14) {
                         autoBackupCard
-                        Picker("", selection: $tab) {
+                        Picker(l10n.t("native.settings.verge.backup"), selection: $tab) {
                             ForEach(Tab.allCases) { item in
                                 Text(l10n.t(item.titleKey)).tag(item)
                             }
                         }
                         .pickerStyle(.segmented)
                         .labelsHidden()
+                        .accessibilityLabel(Text(l10n.t("native.settings.verge.backup")))
                         .onChange(of: tab) { newValue in
-                            if newValue == .webdav { Task { await model.refreshWebDAVBackups() } }
+                            guard newValue == .webdav,
+                                  !savingConfig,
+                                  !model.backupBusy,
+                                  !model.verge.webdavURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+                            Task {
+                                guard !savingConfig, !model.backupBusy else { return }
+                                await model.refreshWebDAVBackups()
+                            }
                         }
                         if tab == .local { localSection } else { webDAVSection }
                     }
@@ -940,7 +1080,7 @@ struct BackupSettingsSheet: View {
                     Text(l10n.t("native.settings.verge.intervalHours"))
                         .font(.system(size: 12.5))
                     Spacer()
-                    Text("\(model.verge.autoBackupIntervalHours) \(l10n.t("shared.units.hours"))")
+                    Text("\(SettingsFormatting.number(model.verge.autoBackupIntervalHours, locale: l10n.locale)) \(l10n.t("shared.units.hours"))")
                         .font(.system(size: 12, weight: .medium, design: .monospaced))
                         .foregroundStyle(Color.vergeTextSecondary)
                 }
@@ -985,6 +1125,7 @@ struct BackupSettingsSheet: View {
                     Label(l10n.t("settings.modals.backup.actions.importBackup"), systemImage: "square.and.arrow.down")
                 }
                 .buttonStyle(.verge())
+                .disabled(model.backupBusy)
                 Spacer()
                 Button {
                     model.refreshLocalBackups()
@@ -993,6 +1134,8 @@ struct BackupSettingsSheet: View {
                         .frame(width: 18, height: 18)
                 }
                 .buttonStyle(.verge())
+                .help(l10n.t("native.common.refresh"))
+                .accessibilityLabel(Text(l10n.t("native.common.refresh")))
             }
             if model.localBackups.isEmpty {
                 Text(l10n.t("native.settings.verge.noBackups"))
@@ -1027,23 +1170,32 @@ struct BackupSettingsSheet: View {
                 TextField("https://dav.example.com/backups/", text: $webdavURL)
                     .textFieldStyle(.roundedBorder)
                     .font(.system(size: 12, design: .monospaced))
+                    .accessibilityLabel(Text(l10n.t("native.settings.verge.webdavUrl")))
             }
             HStack(alignment: .bottom, spacing: 10) {
                 SettingsField(l10n.t("native.settings.verge.webdavUsername")) {
                     TextField(l10n.t("settings.modals.backup.fields.username"), text: $username)
                         .textFieldStyle(.roundedBorder)
+                        .accessibilityLabel(Text(l10n.t("native.settings.verge.webdavUsername")))
                 }
                 SettingsField(l10n.t("native.settings.verge.webdavPassword")) {
                     SecureField("••••••••", text: $password)
                         .textFieldStyle(.roundedBorder)
+                        .accessibilityLabel(Text(l10n.t("native.settings.verge.webdavPassword")))
                 }
             }
             HStack(spacing: 8) {
                 Button {
+                    guard !savingConfig, !model.backupBusy else { return }
                     savingConfig = true
                     Task {
-                        _ = await model.saveWebDAVConfig(url: webdavURL, username: username, password: password)
+                        let saved = await model.saveWebDAVConfig(url: webdavURL, username: username, password: password)
                         savingConfig = false
+                        if saved {
+                            webdavURL = model.verge.webdavURL
+                            username = model.verge.webdavUsername
+                            password = model.webDAVPassword
+                        }
                     }
                 } label: {
                     if savingConfig {
@@ -1055,11 +1207,11 @@ struct BackupSettingsSheet: View {
                 .buttonStyle(.verge(prominent: true))
                 .disabled(savingConfig || model.backupBusy)
                 Button {
+                    guard !savingConfig, !model.backupBusy, !webdavDirty,
+                          !model.verge.webdavURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
                     Task {
+                        guard !savingConfig, !model.backupBusy else { return }
                         await model.refreshWebDAVBackups()
-                        webdavURL = model.verge.webdavURL
-                        username = model.verge.webdavUsername
-                        password = model.webDAVPassword
                     }
                 } label: {
                     Label(l10n.t("native.settings.verge.refreshWebdav"), systemImage: "arrow.clockwise")
@@ -1067,6 +1219,8 @@ struct BackupSettingsSheet: View {
                 .buttonStyle(.verge())
                 .disabled(savingConfig || model.backupBusy || webdavDirty || model.verge.webdavURL.isEmpty)
                 Button {
+                    guard !savingConfig, !model.backupBusy, !webdavDirty,
+                          !model.verge.webdavURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
                     Task {
                         await model.uploadWebDAVBackup()
                         localBackupsUpdated()
@@ -1126,10 +1280,10 @@ struct BackupSettingsSheet: View {
                     .lineLimit(1)
                     .truncationMode(.middle)
                 HStack(spacing: 6) {
-                    Text(Format.dateTime(record.date))
+                    Text(SettingsFormatting.dateTime(record.date, locale: l10n.locale))
                     if record.size > 0 {
                         Text("·")
-                        Text(Format.bytes(record.size))
+                        Text(SettingsFormatting.bytes(record.size, locale: l10n.locale))
                     }
                 }
                 .font(.system(size: 11))

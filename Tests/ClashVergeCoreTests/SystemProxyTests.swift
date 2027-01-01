@@ -34,6 +34,75 @@ final class SystemProxyFakeRunner: CommandRunning, @unchecked Sendable {
     }
 }
 
+private final class TestStateBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value: Int
+
+    init(_ initial: Int = 0) {
+        self.value = initial
+    }
+
+    func get() -> Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return value
+    }
+
+    func set(_ newValue: Int) {
+        lock.lock()
+        value = newValue
+        lock.unlock()
+    }
+}
+
+private final class DelayedShellRunner: CommandRunning, @unchecked Sendable {
+    private let lock = NSLock()
+    private var active = 0
+    private var maxActive = 0
+    private var recorded: [SystemProxyFakeRunner.Call] = []
+    private let listOutput: String
+
+    init(listOutput: String) {
+        self.listOutput = listOutput
+    }
+
+    var peakConcurrentShellCalls: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return maxActive
+    }
+
+    var calls: [SystemProxyFakeRunner.Call] {
+        lock.lock()
+        defer { lock.unlock() }
+        return recorded
+    }
+
+    func run(executable: String, arguments: [String], administrator: Bool) async throws -> CommandResult {
+        lock.lock()
+        recorded.append(SystemProxyFakeRunner.Call(executable: executable, arguments: arguments, administrator: administrator))
+        lock.unlock()
+        if executable == "/bin/sh" {
+            lock.lock()
+            active += 1
+            if active > maxActive { maxActive = active }
+            lock.unlock()
+            try? await Task.sleep(nanoseconds: 30_000_000)
+            lock.lock()
+            active -= 1
+            lock.unlock()
+            return CommandResult(status: 0)
+        }
+        if arguments == ["-listallnetworkservices"] {
+            return CommandResult(status: 0, stdout: listOutput)
+        }
+        if arguments == ["-n", "get", "default"] {
+            return CommandResult(status: 1, stderr: "no route")
+        }
+        return CommandResult(status: 0)
+    }
+}
+
 final class SystemProxyTests: XCTestCase {
     private let listAll = """
     An asterisk (*) denotes that a network service is disabled.
@@ -61,6 +130,29 @@ final class SystemProxyTests: XCTestCase {
         interface: en5
           flags: <UP,DONE,CLONE,STATIC,GLOBAL>
     """
+
+    private func makeSnapshotURL() -> URL {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("clash-verge-sp-\(UUID().uuidString)", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        addTeardownBlock {
+            try? FileManager.default.removeItem(at: dir)
+        }
+        return dir.appendingPathComponent("system-proxy-backup.json")
+    }
+
+    private func makeService(_ runner: any CommandRunning) -> SystemProxyService {
+        SystemProxyService(runner: runner, snapshotURL: makeSnapshotURL())
+    }
+
+    private func shellCalls(_ runner: any CommandRunning) -> [SystemProxyFakeRunner.Call] {
+        guard let fake = runner as? SystemProxyFakeRunner else { return [] }
+        return fake.calls.filter { $0.executable == "/bin/sh" }
+    }
+
+    private func script(of call: SystemProxyFakeRunner.Call) -> String {
+        call.arguments.count > 1 ? call.arguments[1] : ""
+    }
 
     // MARK: Parsing / bypass
 
@@ -157,7 +249,7 @@ final class SystemProxyTests: XCTestCase {
             }
             return CommandResult(status: 1, stderr: "unexpected")
         }
-        let service = SystemProxyService(runner: runner)
+        let service = makeService(runner)
         let name = await service.primaryNetworkService()
         XCTAssertEqual(name, "Wi-Fi")
         // The default-route probe is attempted first; when it fails, Wi-Fi is preferred.
@@ -178,7 +270,7 @@ final class SystemProxyTests: XCTestCase {
             }
             return CommandResult(status: 1, stderr: "unexpected")
         }
-        let service = SystemProxyService(runner: runner)
+        let service = makeService(runner)
         let name = await service.primaryNetworkService()
         XCTAssertEqual(name, "USB 10/100/1000 LAN")
     }
@@ -199,7 +291,7 @@ final class SystemProxyTests: XCTestCase {
             }
             return CommandResult(status: 1, stderr: "unexpected \(executable) \(arguments)")
         }
-        let service = SystemProxyService(runner: runner)
+        let service = makeService(runner)
         let name = await service.primaryNetworkService()
         XCTAssertEqual(name, "USB 10/100/1000 LAN")
         XCTAssertTrue(runner.calls.contains { $0.arguments == ["-n", "get", "default"] })
@@ -219,7 +311,7 @@ final class SystemProxyTests: XCTestCase {
             }
             return CommandResult(status: 1, stderr: "unexpected")
         }
-        let service = SystemProxyService(runner: runner)
+        let service = makeService(runner)
         let name = await service.primaryNetworkService()
         XCTAssertEqual(name, "Surfshark")
     }
@@ -241,7 +333,7 @@ final class SystemProxyTests: XCTestCase {
                 return CommandResult(status: 1, stderr: "unexpected")
             }
         }
-        let service = SystemProxyService(runner: runner)
+        let service = makeService(runner)
         let status = await service.status()
         XCTAssertEqual(
             status,
@@ -270,7 +362,7 @@ final class SystemProxyTests: XCTestCase {
                 return CommandResult(status: 1, stderr: "unexpected")
             }
         }
-        let service = SystemProxyService(runner: runner)
+        let service = makeService(runner)
         let status = await service.status()
         XCTAssertEqual(status, SystemProxyStatus(enabled: true, host: "10.0.0.2", port: 8080, bypass: [], networkService: "Wi-Fi"))
     }
@@ -279,7 +371,7 @@ final class SystemProxyTests: XCTestCase {
         let runner = SystemProxyFakeRunner { _, _, _ in
             CommandResult(status: 1, stderr: "no services")
         }
-        let service = SystemProxyService(runner: runner)
+        let service = makeService(runner)
         let status = await service.status()
         XCTAssertEqual(status, SystemProxyStatus(enabled: false, host: "", port: 0, bypass: [], networkService: nil))
     }
@@ -293,12 +385,13 @@ final class SystemProxyTests: XCTestCase {
             }
             return CommandResult(status: 0)
         }
-        let service = SystemProxyService(runner: runner)
+        let service = makeService(runner)
         try await service.enable(host: "127.0.0.1", port: 7897, bypass: ["localhost", "*.local"])
 
-        let probeArgs: Set<[String]> = [["-listallnetworkservices"], ["-n", "get", "default"], ["-listnetworkserviceorder"]]
-        let setterCalls = runner.calls.filter { !probeArgs.contains($0.arguments) }
-        XCTAssertEqual(setterCalls.map(\.arguments), [
+        let calls = shellCalls(runner)
+        XCTAssertEqual(calls.count, 1)
+        XCTAssertEqual(calls[0].administrator, false)
+        let expected = SystemProxyService.batchScript([
             ["-setwebproxy", "Wi-Fi", "127.0.0.1", "7897"],
             ["-setsecurewebproxy", "Wi-Fi", "127.0.0.1", "7897"],
             ["-setwebproxystate", "Wi-Fi", "on"],
@@ -307,7 +400,8 @@ final class SystemProxyTests: XCTestCase {
             ["-setautoproxystate", "Wi-Fi", "off"],
             ["-setproxybypassdomains", "Wi-Fi", "localhost", "*.local"],
         ])
-        XCTAssertTrue(setterCalls.allSatisfy { $0.executable == "/usr/sbin/networksetup" && !$0.administrator })
+        XCTAssertEqual(script(of: calls[0]), expected)
+        XCTAssertEqual(calls[0].arguments.first, "-c")
     }
 
     func testEnableWithEmptyBypassClearsBypass() async throws {
@@ -317,9 +411,11 @@ final class SystemProxyTests: XCTestCase {
             }
             return CommandResult(status: 0)
         }
-        let service = SystemProxyService(runner: runner)
+        let service = makeService(runner)
         try await service.enable(host: "127.0.0.1", port: 7897, bypass: [])
-        XCTAssertTrue(runner.calls.contains { $0.arguments == ["-setproxybypassdomains", "Wi-Fi", "Empty"] })
+        let calls = shellCalls(runner)
+        XCTAssertEqual(calls.count, 1)
+        XCTAssertTrue(script(of: calls[0]).contains("'-setproxybypassdomains' 'Wi-Fi' 'Empty'"))
     }
 
     func testEnableRejectsInvalidInput() async {
@@ -329,7 +425,7 @@ final class SystemProxyTests: XCTestCase {
             }
             return CommandResult(status: 0)
         }
-        let service = SystemProxyService(runner: runner)
+        let service = makeService(runner)
         do {
             try await service.enable(host: "", port: 7897, bypass: [])
             XCTFail("Expected empty host to throw")
@@ -342,6 +438,7 @@ final class SystemProxyTests: XCTestCase {
         } catch {
             XCTAssertTrue(error is AppError)
         }
+        XCTAssertTrue(shellCalls(runner).isEmpty)
     }
 
     func testDisableCommandConstruction() async throws {
@@ -351,18 +448,78 @@ final class SystemProxyTests: XCTestCase {
             }
             return CommandResult(status: 0)
         }
-        let service = SystemProxyService(runner: runner)
+        let service = makeService(runner)
         try await service.disable()
 
-        let probeArgs: Set<[String]> = [["-listallnetworkservices"], ["-n", "get", "default"], ["-listnetworkserviceorder"]]
-        let setterCalls = runner.calls.filter { !probeArgs.contains($0.arguments) }
-        XCTAssertEqual(setterCalls.map(\.arguments), [
+        let calls = shellCalls(runner)
+        XCTAssertEqual(calls.count, 1)
+        let expected = SystemProxyService.batchScript([
             ["-setwebproxystate", "Wi-Fi", "off"],
             ["-setsecurewebproxystate", "Wi-Fi", "off"],
             ["-setsocksfirewallproxystate", "Wi-Fi", "off"],
             ["-setautoproxystate", "Wi-Fi", "off"],
-            ["-setproxybypassdomains", "Wi-Fi", "Empty"],
         ])
+        XCTAssertEqual(script(of: calls[0]), expected)
+        // Without a saved snapshot, disabling must not wipe the user's bypass list.
+        XCTAssertFalse(script(of: calls[0]).contains("-setproxybypassdomains"))
+    }
+
+    func testDisableRestoresOriginalConfigurationFromSnapshotBackup() async throws {
+        let snapshotURL = makeSnapshotURL()
+
+        let originalOutputs: (String) -> CommandResult = { arguments in
+            switch arguments {
+            case "-getwebproxy":
+                return CommandResult(status: 0, stdout: "Enabled: Yes\nServer: 10.0.0.2\nPort: 8080\n")
+            case "-getsecurewebproxy":
+                return CommandResult(status: 0, stdout: "Enabled: No\nServer: \nPort: 0\n")
+            case "-getsocksfirewallproxy":
+                return CommandResult(status: 0, stdout: "Enabled: No\nServer: \nPort: 0\n")
+            case "-getproxybypassdomains":
+                return CommandResult(status: 0, stdout: "localhost\n*.local\n")
+            case "-getautoproxyurl":
+                return CommandResult(status: 0, stdout: "URL: http://proxy.local/pac\nEnabled: Yes\n")
+            default:
+                return CommandResult(status: 0)
+            }
+        }
+        let runner1 = SystemProxyFakeRunner { _, arguments, _ in
+            if arguments == ["-listallnetworkservices"] { return CommandResult(status: 0, stdout: self.listAll) }
+            if let flag = arguments.first, flag.hasPrefix("-get") { return originalOutputs(flag) }
+            return CommandResult(status: 0)
+        }
+        let service1 = SystemProxyService(runner: runner1, snapshotURL: snapshotURL)
+        try await service1.enable(host: "127.0.0.1", port: 7897, bypass: ["127.0.0.1"])
+        XCTAssertTrue(FileManager.default.fileExists(atPath: snapshotURL.path))
+
+        let runner2 = SystemProxyFakeRunner { _, arguments, _ in
+            if arguments == ["-listallnetworkservices"] { return CommandResult(status: 0, stdout: self.listAll) }
+            switch arguments.first {
+            case "-getwebproxy", "-getsecurewebproxy":
+                return CommandResult(status: 0, stdout: "Enabled: Yes\nServer: 127.0.0.1\nPort: 7897\n")
+            case "-getsocksfirewallproxy":
+                return CommandResult(status: 0, stdout: "Enabled: No\nServer: \nPort: 0\n")
+            case "-getproxybypassdomains":
+                return CommandResult(status: 0, stdout: "127.0.0.1\n")
+            case "-getautoproxyurl":
+                return CommandResult(status: 0, stdout: "URL: http://proxy.local/pac\nEnabled: No\n")
+            default:
+                return CommandResult(status: 0)
+            }
+        }
+        let service2 = SystemProxyService(runner: runner2, snapshotURL: snapshotURL)
+        try await service2.disable()
+
+        let calls = shellCalls(runner2)
+        XCTAssertEqual(calls.count, 1)
+        let disableScript = script(of: calls[0])
+        XCTAssertTrue(disableScript.contains("'-setwebproxy' 'Wi-Fi' '10.0.0.2' '8080'"))
+        XCTAssertTrue(disableScript.contains("'-setwebproxystate' 'Wi-Fi' 'on'"))
+        XCTAssertTrue(disableScript.contains("'-setsecurewebproxystate' 'Wi-Fi' 'off'"))
+        XCTAssertTrue(disableScript.contains("'-setproxybypassdomains' 'Wi-Fi' 'localhost' '*.local'"))
+        XCTAssertTrue(disableScript.contains("'-setautoproxyurl' 'Wi-Fi' 'http://proxy.local/pac'"))
+        XCTAssertTrue(disableScript.contains("'-setautoproxystate' 'Wi-Fi' 'on'"))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: snapshotURL.path))
     }
 
     func testSetEnabledDispatches() async throws {
@@ -372,18 +529,20 @@ final class SystemProxyTests: XCTestCase {
             }
             return CommandResult(status: 0)
         }
-        let service = SystemProxyService(runner: runner)
+        let service = makeService(runner)
         try await service.setEnabled(true, host: "127.0.0.1", port: 7897, bypass: ["localhost"])
-        XCTAssertTrue(runner.calls.contains { $0.arguments.first == "-setwebproxy" })
+        XCTAssertTrue(shellCalls(runner).contains { script(of: $0).contains("-setwebproxy") })
         try await service.setEnabled(false, host: "127.0.0.1", port: 7897, bypass: ["localhost"])
-        XCTAssertTrue(runner.calls.contains { $0.arguments == ["-setwebproxystate", "Wi-Fi", "off"] })
+        XCTAssertTrue(shellCalls(runner).contains {
+            script(of: $0).contains("'-setwebproxystate' 'Wi-Fi' 'off'")
+        })
     }
 
     func testEnableWithoutNetworkServiceThrows() async {
         let runner = SystemProxyFakeRunner { _, _, _ in
             CommandResult(status: 1, stderr: "nope")
         }
-        let service = SystemProxyService(runner: runner)
+        let service = makeService(runner)
         do {
             try await service.enable(host: "127.0.0.1", port: 7897, bypass: [])
             XCTFail("Expected missing network service to throw")
@@ -398,34 +557,85 @@ final class SystemProxyTests: XCTestCase {
         }
     }
 
-    // MARK: Admin retry
+    func testBatchScriptQuoting() {
+        let args = ["-setwebproxy", "Wi-Fi'; rm -rf /", "127.0.0.1", "7897"]
+        let single = SystemProxyService.batchScript([args])
+        XCTAssertEqual(single, ProcessCommandRunner.shellCommand(
+            executable: SystemProxyService.networksetupPath,
+            arguments: args
+        ))
+        XCTAssertEqual(
+            single,
+            "'/usr/sbin/networksetup' '-setwebproxy' 'Wi-Fi'\\''; rm -rf /' '127.0.0.1' '7897'"
+        )
+        let two = SystemProxyService.batchScript([args, ["-setwebproxystate", "Wi-Fi", "on"]])
+        XCTAssertTrue(two.contains(" && "))
+        XCTAssertTrue(two.contains("'-setwebproxystate' 'Wi-Fi' 'on'"))
+    }
+
+    func testConcurrentMutationsAreSerialized() async {
+        let runner = DelayedShellRunner(listOutput: listAll)
+        let service = SystemProxyService(runner: runner, snapshotURL: makeSnapshotURL())
+        async let first = service.apply(enabled: true, host: "127.0.0.1", port: 7897, bypass: [])
+        async let second = service.apply(enabled: true, host: "127.0.0.1", port: 7897, bypass: [])
+        let r1 = await first
+        let r2 = await second
+        XCTAssertTrue(r1.succeeded, "\(r1.errorMessage ?? "")")
+        XCTAssertTrue(r2.succeeded, "\(r2.errorMessage ?? "")")
+        XCTAssertEqual(runner.peakConcurrentShellCalls, 1)
+    }
+
+    func testConcurrentMutationsAcrossInstancesShareGate() async {
+        let runner = DelayedShellRunner(listOutput: listAll)
+        let service1 = SystemProxyService(runner: runner, snapshotURL: makeSnapshotURL())
+        let service2 = SystemProxyService(runner: runner, snapshotURL: makeSnapshotURL())
+        async let first = service1.apply(enabled: true, host: "127.0.0.1", port: 7897, bypass: [])
+        async let second = service2.apply(enabled: false, host: "127.0.0.1", port: 7897, bypass: [])
+        let r1 = await first
+        let r2 = await second
+        XCTAssertTrue(r1.succeeded, "\(r1.errorMessage ?? "")")
+        XCTAssertTrue(r2.succeeded, "\(r2.errorMessage ?? "")")
+        XCTAssertEqual(runner.peakConcurrentShellCalls, 1)
+        let scripts = runner.calls.filter { $0.executable == "/bin/sh" }.map { call in
+            call.arguments.count > 1 ? call.arguments[1] : ""
+        }
+        XCTAssertEqual(scripts.count, 2)
+        XCTAssertTrue(scripts.contains { $0.contains("'-setwebproxy'") })
+        XCTAssertTrue(scripts.contains { $0.contains("'-setwebproxystate' 'Wi-Fi' 'off'") })
+    }
+
+    // MARK: Admin retry / rollback
 
     func testAdminRetryOnPermissionError() async throws {
-        let runner = SystemProxyFakeRunner { _, arguments, administrator in
+        let runner = SystemProxyFakeRunner { executable, arguments, administrator in
             if arguments == ["-listallnetworkservices"] {
                 return CommandResult(status: 0, stdout: self.listAll)
             }
-            if arguments.first == "-setwebproxy", !administrator {
-                return CommandResult(status: 1, stderr: "** Error: Command requires admin privileges.")
+            if executable == "/bin/sh" {
+                if !administrator {
+                    return CommandResult(status: 1, stderr: "** Error: Command requires admin privileges.")
+                }
+                return CommandResult(status: 0)
             }
             return CommandResult(status: 0)
         }
-        let service = SystemProxyService(runner: runner)
+        let service = makeService(runner)
         try await service.enable(host: "127.0.0.1", port: 7897, bypass: ["localhost"])
 
-        let webProxyCalls = runner.calls.filter { $0.arguments.first == "-setwebproxy" }
-        XCTAssertEqual(webProxyCalls.count, 2)
-        XCTAssertEqual(webProxyCalls[0].administrator, false)
-        XCTAssertEqual(webProxyCalls[1].administrator, true)
-        XCTAssertEqual(webProxyCalls[1].arguments, ["-setwebproxy", "Wi-Fi", "127.0.0.1", "7897"])
+        let calls = shellCalls(runner).filter { script(of: $0).contains("-setwebproxy") }
+        XCTAssertEqual(calls.count, 2)
+        XCTAssertEqual(calls[0].administrator, false)
+        XCTAssertEqual(calls[1].administrator, true)
+        XCTAssertEqual(calls[0].arguments, calls[1].arguments)
+        XCTAssertTrue(script(of: calls[1]).contains("'-setwebproxy' 'Wi-Fi' '127.0.0.1' '7897'"))
     }
 
     func testAdminRetryFailureThrows() async {
-        let runner = SystemProxyFakeRunner { _, arguments, administrator in
+        let runner = SystemProxyFakeRunner { executable, arguments, administrator in
             if arguments == ["-listallnetworkservices"] {
                 return CommandResult(status: 0, stdout: self.listAll)
             }
-            if arguments.first == "-setwebproxy" {
+            if executable == "/bin/sh" {
                 if !administrator {
                     return CommandResult(status: 1, stderr: "** Error: Command requires admin privileges.")
                 }
@@ -433,7 +643,7 @@ final class SystemProxyTests: XCTestCase {
             }
             return CommandResult(status: 0)
         }
-        let service = SystemProxyService(runner: runner)
+        let service = makeService(runner)
         do {
             try await service.enable(host: "127.0.0.1", port: 7897, bypass: [])
             XCTFail("Expected admin retry failure to throw")
@@ -442,21 +652,21 @@ final class SystemProxyTests: XCTestCase {
         } catch {
             XCTFail("Unexpected error: \(error)")
         }
-        let webProxyCalls = runner.calls.filter { $0.arguments.first == "-setwebproxy" }
-        XCTAssertEqual(webProxyCalls.map(\.administrator), [false, true])
+        let calls = shellCalls(runner).filter { script(of: $0).contains("-setwebproxy") }
+        XCTAssertEqual(calls.map(\.administrator), [false, true])
     }
 
     func testNonPermissionFailureDoesNotRetryAsAdmin() async {
-        let runner = SystemProxyFakeRunner { _, arguments, _ in
+        let runner = SystemProxyFakeRunner { executable, arguments, _ in
             if arguments == ["-listallnetworkservices"] {
                 return CommandResult(status: 0, stdout: self.listAll)
             }
-            if arguments.first == "-setwebproxystate" {
+            if executable == "/bin/sh" {
                 return CommandResult(status: 1, stderr: "** Error: Wi-Fi is not a recognized network service.")
             }
             return CommandResult(status: 0)
         }
-        let service = SystemProxyService(runner: runner)
+        let service = makeService(runner)
         do {
             try await service.enable(host: "127.0.0.1", port: 7897, bypass: [])
             XCTFail("Expected failure to throw")
@@ -465,8 +675,69 @@ final class SystemProxyTests: XCTestCase {
         } catch {
             XCTFail("Unexpected error: \(error)")
         }
-        let adminCalls = runner.calls.filter(\.administrator)
-        XCTAssertTrue(adminCalls.isEmpty)
+        XCTAssertTrue(shellCalls(runner).allSatisfy { !$0.administrator })
+    }
+
+    func testFailedEnableRollsBackPreOperationSnapshot() async {
+        let state = TestStateBox(0)
+        let runner = SystemProxyFakeRunner { executable, arguments, administrator in
+            if arguments == ["-listallnetworkservices"] {
+                return CommandResult(status: 0, stdout: self.listAll)
+            }
+            if executable == "/bin/sh" {
+                let shellScript = arguments.count > 1 ? arguments[1] : ""
+                if administrator && shellScript.contains("'-setwebproxystate' 'Wi-Fi' 'on'") {
+                    state.set(1)
+                    return CommandResult(status: 1, stderr: "** Error: partial failure")
+                }
+                if !administrator
+                    && shellScript.contains("'-setwebproxystate' 'Wi-Fi' 'off'")
+                    && shellScript.contains("'-setautoproxyurl'") {
+                    state.set(0)
+                    return CommandResult(status: 0)
+                }
+                if !administrator {
+                    return CommandResult(status: 1, stderr: "** Error: Command requires admin privileges.")
+                }
+                return CommandResult(status: 0)
+            }
+            let original = state.get() == 0
+            switch arguments.first {
+            case "-getwebproxy", "-getsecurewebproxy":
+                if original {
+                    return CommandResult(status: 0, stdout: "Enabled: No\nServer: \nPort: 0\n")
+                }
+                return CommandResult(status: 0, stdout: "Enabled: Yes\nServer: 127.0.0.1\nPort: 7897\n")
+            case "-getsocksfirewallproxy":
+                return CommandResult(status: 0, stdout: "Enabled: No\nServer: \nPort: 0\n")
+            case "-getproxybypassdomains":
+                return CommandResult(status: 0, stdout: original ? "localhost\n" : "127.0.0.1\n")
+            case "-getautoproxyurl":
+                return CommandResult(status: 0, stdout: original
+                    ? "URL: http://old/pac\nEnabled: Yes\n"
+                    : "URL: http://old/pac\nEnabled: No\n")
+            default:
+                return CommandResult(status: 0)
+            }
+        }
+        let snapshotURL = makeSnapshotURL()
+        let service = SystemProxyService(runner: runner, snapshotURL: snapshotURL)
+        let result = await service.apply(enabled: true, host: "127.0.0.1", port: 7897, bypass: ["127.0.0.1"])
+        XCTAssertFalse(result.succeeded)
+        XCTAssertTrue(result.rolledBack)
+        XCTAssertEqual(result.service, "Wi-Fi")
+        XCTAssertTrue(result.errorMessage?.contains("partial failure") == true)
+        XCTAssertEqual(state.get(), 0)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: snapshotURL.path))
+
+        let calls = shellCalls(runner)
+        XCTAssertEqual(calls.count, 3)
+        XCTAssertEqual(calls.map(\.administrator), [false, true, false])
+        let rollbackScript = script(of: calls[2])
+        XCTAssertTrue(rollbackScript.contains("'-setwebproxystate' 'Wi-Fi' 'off'"))
+        XCTAssertTrue(rollbackScript.contains("'-setproxybypassdomains' 'Wi-Fi' 'localhost'"))
+        XCTAssertTrue(rollbackScript.contains("'-setautoproxyurl' 'Wi-Fi' 'http://old/pac'"))
+        XCTAssertTrue(rollbackScript.contains("'-setautoproxystate' 'Wi-Fi' 'on'"))
     }
 
     func testRequiresAdministratorHeuristic() {
@@ -485,38 +756,6 @@ final class SystemProxyTests: XCTestCase {
         XCTAssertTrue(message.contains("-setwebproxy"))
         XCTAssertTrue(message.contains("boom"))
         XCTAssertTrue(message.contains("2"))
-    }
-
-    // MARK: PAC
-
-    func testPACCommands() async throws {
-        let runner = SystemProxyFakeRunner { _, arguments, _ in
-            if arguments == ["-listallnetworkservices"] {
-                return CommandResult(status: 0, stdout: self.listAll)
-            }
-            if arguments == ["-getautoproxyurl", "Wi-Fi"] {
-                return CommandResult(status: 0, stdout: "URL: http://127.0.0.1:7897/pac\nEnabled: Yes\n")
-            }
-            return CommandResult(status: 0)
-        }
-        let service = SystemProxyService(runner: runner)
-        try await service.enablePAC(url: "http://127.0.0.1:7897/pac")
-        let probeArgs: Set<[String]> = [["-listallnetworkservices"], ["-n", "get", "default"], ["-listnetworkserviceorder"]]
-        let pacCalls = runner.calls.filter { !probeArgs.contains($0.arguments) }
-        XCTAssertEqual(pacCalls.map(\.arguments), [
-            ["-setautoproxyurl", "Wi-Fi", "http://127.0.0.1:7897/pac"],
-            ["-setautoproxystate", "Wi-Fi", "on"],
-            ["-setwebproxystate", "Wi-Fi", "off"],
-            ["-setsecurewebproxystate", "Wi-Fi", "off"],
-            ["-setsocksfirewallproxystate", "Wi-Fi", "off"],
-        ])
-
-        try await service.disablePAC()
-        XCTAssertTrue(runner.calls.contains { $0.arguments == ["-setautoproxystate", "Wi-Fi", "off"] })
-
-        let status = await service.pacStatus()
-        XCTAssertEqual(status?.enabled, true)
-        XCTAssertEqual(status?.url, "http://127.0.0.1:7897/pac")
     }
 
     // MARK: Process runner

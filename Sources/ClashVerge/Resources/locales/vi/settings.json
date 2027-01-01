@@ -12,7 +12,7 @@
     "system": {
       "title": "Cài đặt hệ thống",
       "toggles": {
-        "tunMode": "Chế độ Tun",
+        "tunMode": "Chế độ TUN",
         "systemProxy": "Proxy hệ thống"
       },
       "tooltips": {
@@ -24,30 +24,19 @@
       },
       "notifications": {
         "tunMode": {
-          "autoDisabled": "TUN Mode was disabled because the Network Extension is unavailable",
-          "autoDisableFailed": "Không tự động tắt được chế độ TUN"
+          "autoDisabled": "Chế độ TUN đã tự động tắt vì Network Extension không khả dụng hoặc chưa được chấp thuận"
         }
       }
     },
     "proxyControl": {
       "tooltips": {
         "systemProxy": "Bật để thay đổi thiết lập proxy của hệ điều hành. Nếu bật thất bại, hãy thay đổi thiết lập proxy của hệ điều hành theo cách thủ công",
-        "tunMode": "TUN (Network Extension) mode: transparently captures system TCP/UDP/DNS traffic through a macOS system extension, without a root helper or mihomo TUN device.",
-        "tunUnavailable": "TUN mode needs the Clash Verge Network Extension approved in System Settings → General → Login Items & Extensions → Network Extensions."
-      },
-      "actions": {
-        "installService": "Cài dịch vụ",
-        "uninstallService": "Gỡ dịch vụ",
-        "switchToServiceMode": "Chuyển sang chế độ dịch vụ"
+        "tunMode": "Chế độ TUN (Network Extension): proxy trong suốt lưu lượng TCP, UDP và DNS qua tiện ích mở rộng hệ thống macOS, không cần trình hỗ trợ root hay thiết bị TUN của mihomo.",
+        "tunUnavailable": "Chế độ TUN và proxy hệ thống không thể bật cùng lúc. Hãy tắt cái còn lại trước; chế độ TUN cũng yêu cầu bản dựng đã ký và sự chấp thuận Network Extension trong Cài đặt Hệ thống → Chung → Mục đăng nhập & tiện ích → Tiện ích Mạng."
       },
       "fields": {
         "systemProxy": "Proxy hệ thống",
-        "tunMode": "Chế độ Tun"
-      },
-      "messages": {
-        "installedCheckProxy": "Dịch vụ đã được cài và core đang chạy qua dịch vụ. Hãy kiểm tra công tắc proxy hệ thống và thao tác lại nếu thay đổi chưa có hiệu lực.",
-        "installedCoreNotOnService": "Dịch vụ đã được cài nhưng core không chạy qua dịch vụ. Hãy kiểm tra core rồi thử lại.",
-        "installedProxyRestored": "Dịch vụ đã được cài, core đang chạy qua dịch vụ và thay đổi proxy hệ thống của bạn đã được áp dụng."
+        "tunMode": "Chế độ TUN"
       }
     },
     "externalController": {
@@ -244,8 +233,6 @@
           "proxyGroupsDisplayMode": "Kiểu hiển thị nhóm proxy",
           "showOutboundModesInline": "Hiện chế độ ra ngoài cùng dòng",
           "commonTrayIcon": "Biểu tượng khay thông dụng",
-          "systemProxyTrayIcon": "Biểu tượng khay proxy hệ thống",
-          "tunTrayIcon": "Biểu tượng khay TUN",
           "enableTrayIcon": "Bật biểu tượng khay",
           "enableTraySpeed": "Hiện tốc độ trên khay hệ thống",
           "pauseRenderTrafficStatsOnBlur": "Tạm dừng vẽ thống kê lưu lượng khi cửa sổ mất tiêu điểm"
@@ -281,8 +268,7 @@
       "fields": {
         "mixed": "Cổng hỗn hợp",
         "socks": "Cổng Socks",
-        "http": "Cổng Http(s)",
-        "redir": "Cổng Redir"
+        "http": "Cổng Http(s)"
       },
       "actions": {
         "random": "Cổng ngẫu nhiên"
@@ -460,34 +446,15 @@
       }
     },
     "sysproxy": {
-      "title": "Cài đặt proxy hệ thống",
       "fieldsets": {
         "currentStatus": "Proxy hệ thống hiện tại"
       },
       "fields": {
-        "enableStatus": "Trạng thái bật:",
         "serverAddr": "Địa chỉ máy chủ: ",
-        "pacUrl": "URL PAC: ",
-        "proxyHost": "Máy chủ proxy",
-        "usePacMode": "Dùng chế độ PAC",
-        "proxyGuard": "Bảo vệ proxy",
-        "guardDuration": "Thời gian bảo vệ",
-        "alwaysUseDefaultBypass": "Luôn dùng danh sách loại trừ mặc định",
-        "enableBypassCheck": "Kiểm tra định dạng danh sách loại trừ proxy",
-        "proxyBypass": "Cài đặt loại trừ proxy: ",
-        "bypass": "Loại trừ: ",
-        "pacScriptContent": "Nội dung script PAC"
-      },
-      "tooltips": {
-        "proxyGuard": "Bật để ngăn phần mềm khác sửa thiết lập proxy của hệ điều hành"
+        "proxyBypass": "Cài đặt loại trừ proxy: "
       },
       "messages": {
-        "durationTooShort": "Thời gian của tiến trình bảo vệ proxy không được nhỏ hơn 1 giây",
-        "invalidBypass": "Định dạng danh sách loại trừ không hợp lệ",
         "invalidProxyHost": "Định dạng máy chủ proxy không hợp lệ"
-      },
-      "actions": {
-        "editPac": "Sửa PAC"
       }
     },
     "tailscale": {
@@ -529,7 +496,6 @@
       "routes": "Additional device or subnet CIDRs",
       "acceptRoutes": "Accept advertised subnet routes for the listed destinations",
       "mode": "Private routing requires Rule mode. Global and Direct skip these rules.",
-      "tunHint": "Only traffic captured by Mihomo is routed. Enable TUN for apps and private addresses that bypass the system proxy. If this installs the service, save here again to sign in.",
       "conflict": "These ranges overlap local interfaces. Check for another VPN or the Tailscale app before continuing.",
       "override": "Use these routes",
       "starting": "Configuration saved. Starting Tailscale…",
@@ -539,29 +505,6 @@
       "approval": "Waiting for device approval by the network administrator.",
       "authorized": "Signed in. Waiting for Tailscale to finish connecting.",
       "unknown": "Connection unconfirmed. Check the core logs and test a device on your network."
-    },
-    "tun": {
-      "title": "Chế độ Tun",
-      "fields": {
-        "stack": "Ngăn xếp Tun",
-        "device": "Tên thiết bị",
-        "autoRoute": "Tự động định tuyến",
-        "routeExcludeAddress": "Địa chỉ loại trừ khỏi định tuyến",
-        "strictRoute": "Định tuyến nghiêm ngặt",
-        "autoDetectInterface": "Tự động nhận diện giao diện mạng",
-        "dnsHijack": "Chặn bắt DNS",
-        "dnsMode": "Chế độ DNS",
-        "mtu": "Đơn vị truyền tối đa (MTU)"
-      },
-      "tooltips": {
-        "dnsHijack": "Dùng dấu , để phân tách nhiều máy chủ DNS",
-        "dnsMode": "Trên macOS, Tự động dùng native khi bật DNS Fake-IP; chặn bắt cần Định tuyến nghiêm ngặt trên Windows hoặc Tự động chuyển hướng trên Linux"
-      },
-      "messages": {
-        "applied": "Đã áp dụng cài đặt",
-        "invalidRouteExcludeAddress": "Vui lòng nhập một dải CIDR hợp lệ",
-        "routeExcludeAddressHint": "Chỉ hỗ trợ CIDR IPv4/IPv6, ví dụ 192.168.0.0/16 hoặc fd00::/8"
-      }
     },
     "dns": {
       "dialog": {
@@ -692,7 +635,6 @@
         "global": "Chế độ toàn cầu",
         "openOrCloseDashboard": "Mở/đóng bảng điều khiển",
         "toggleSystemProxy": "Bật/tắt proxy hệ thống",
-        "toggleTunMode": "Bật/tắt chế độ Tun",
         "entryLightweightMode": "Vào chế độ nhẹ",
         "direct": "Chế độ trực tiếp",
         "reactivateProfiles": "Kích hoạt lại cấu hình"
@@ -713,23 +655,11 @@
         "modeUpdateFailed": "Không đổi được chế độ proxy",
         "restartFailed": "Không khởi động lại được core",
         "startFailed": "Không khởi động được core",
-        "serviceCoreStopped": "Core của dịch vụ đã dừng ngoài ý muốn",
         "stopFailed": "Không dừng được core"
       },
-      "clashService": {
-        "installFailed": "Không cài được dịch vụ",
-        "uninstallFailed": "Không gỡ được dịch vụ",
-        "reinstallFailed": "Không cài lại được dịch vụ",
-        "repairFailed": "Không sửa chữa được dịch vụ",
-        "sidecarFailed": "Không thể tiếp tục với Sidecar",
-        "coreAlreadyRunning": "Không thể khởi động core: đã có một tiến trình core đang chạy. Hãy đóng ứng dụng liên quan hoặc dừng tiến trình còn sót lại rồi thử lại. Nếu lỗi vẫn tiếp diễn, hãy khởi động lại máy tính."
-      },
       "sysproxy": {
-        "privilegeRequired": "Không thể đặt proxy hệ thống: macOS đã từ chối thay đổi do thiếu quyền. Hãy cài dịch vụ Clash Verge; quản trị viên cũng có thể tắt yêu cầu mật khẩu quản trị cho cài đặt toàn hệ thống trong phần tuỳ chọn nâng cao của Cài đặt hệ thống → Quyền riêng tư & Bảo mật.",
         "directFallback": "Không đặt được proxy hệ thống; lưu lượng đã được chuyển về kết nối trực tiếp.",
-        "guardStopped": "Tiến trình bảo vệ proxy hệ thống đã dừng sau nhiều lần chạy thất bại. Proxy hệ thống không còn được giữ nguyên nữa.",
-        "sidecarWhileServiceReady": "Không thể đặt proxy hệ thống vì core vẫn đang chạy dưới dạng Sidecar, dù dịch vụ Clash Verge đã sẵn sàng. Hãy khởi động lại core để chuyển sang chế độ dịch vụ.",
-        "coreNotReady": "Không thể bật proxy hệ thống vì core chưa chạy. Hãy khởi động core (hoặc cài/sửa chữa dịch vụ Clash Verge) rồi thử lại."
+        "coreNotReady": "Không thể bật proxy hệ thống vì core chưa sẵn sàng. Hãy đợi một chút rồi thử lại hoặc kiểm tra cấu hình core."
       }
     },
     "notifications": {
@@ -742,14 +672,6 @@
         "coreFallback": "Ứng dụng không còn tích hợp sẵn Mihomo Alpha nên đã chuyển về Mihomo. Để tải Mihomo Alpha, hãy chọn lại trong phần cài đặt Clash Core.",
         "geoDataUpdated": "Đã cập nhật GeoData"
       },
-      "clashService": {
-        "appDataNotOwned": "Dịch vụ từ chối khởi chạy core vì trên ổ đĩa, thư mục dữ liệu của ứng dụng không thuộc tài khoản của bạn (thường gặp khi thư mục người dùng nằm trên ổ ngoài). Sửa chữa dịch vụ sẽ không khắc phục được lỗi này. Hãy chạy lệnh sau trong terminal rồi khởi động lại ứng dụng:",
-        "installSuccess": "Đã cài dịch vụ thành công",
-        "permissionWritableReason": "Tài khoản thường có thể sửa các tệp của core hoặc thư mục cha, nên dịch vụ từ chối chạy core với quyền nâng cao.",
-        "permissionRejectedReason": "Dịch vụ không thể xác nhận rằng các tệp và thư mục của core an toàn để chạy với quyền nâng cao.",
-        "sidecarFallback": "Dịch vụ không khởi chạy được core. Đã chuyển sang chế độ Sidecar; dịch vụ vẫn không khả dụng.",
-        "uninstallSuccess": "Đã gỡ dịch vụ thành công"
-      },
       "updater": {
         "withClashProxySuccess": "Cập nhật qua proxy Clash thành công",
         "withClashProxyFailed": "Cập nhật thất bại kể cả khi dùng proxy Clash"
@@ -760,10 +682,6 @@
     "clash": {
       "stopping": "Đang dừng core...",
       "restarting": "Đang khởi động lại core..."
-    },
-    "clashService": {
-      "installing": "Đang cài dịch vụ...",
-      "uninstalling": "Đang gỡ dịch vụ..."
     }
   },
   "search": {

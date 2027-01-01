@@ -12,7 +12,7 @@
     "system": {
       "title": "Configurações do Sistema",
       "toggles": {
-        "tunMode": "Modo Tun",
+        "tunMode": "Modo TUN",
         "systemProxy": "Proxy do Sistema"
       },
       "tooltips": {
@@ -24,30 +24,19 @@
       },
       "notifications": {
         "tunMode": {
-          "autoDisabled": "TUN Mode was disabled because the Network Extension is unavailable",
-          "autoDisableFailed": "Falha ao desativar o Modo TUN automaticamente"
+          "autoDisabled": "O modo TUN foi desativado automaticamente porque a Network Extension não está disponível ou não foi aprovada"
         }
       }
     },
     "proxyControl": {
       "tooltips": {
         "systemProxy": "Ative para modificar as configurações de proxy do sistema operacional. Se a ativação falhar, modifique as configurações de proxy do sistema operacional manualmente",
-        "tunMode": "TUN (Network Extension) mode: transparently captures system TCP/UDP/DNS traffic through a macOS system extension, without a root helper or mihomo TUN device.",
-        "tunUnavailable": "TUN mode needs the Clash Verge Network Extension approved in System Settings → General → Login Items & Extensions → Network Extensions."
-      },
-      "actions": {
-        "installService": "Instalar Serviço",
-        "uninstallService": "Desinstalar Serviço",
-        "switchToServiceMode": "Mudar para o modo serviço"
+        "tunMode": "Modo TUN (Network Extension): encaminha de forma transparente o tráfego TCP, UDP e DNS através de uma extensão de sistema do macOS, sem helper root ou dispositivo TUN do mihomo.",
+        "tunUnavailable": "O modo TUN e o proxy do sistema não podem ficar ativos ao mesmo tempo. Desative o outro primeiro; o modo TUN também exige uma compilação assinada e a aprovação da Network Extension em Ajustes do Sistema → Geral → Itens de Login e Extensões → Extensões de Rede."
       },
       "fields": {
         "systemProxy": "Proxy do Sistema",
-        "tunMode": "Modo Tun"
-      },
-      "messages": {
-        "installedCheckProxy": "O serviço está instalado e o núcleo está em execução por meio dele. Verifique o interruptor do proxy do sistema e refaça a alteração se ela não tiver sido aplicada.",
-        "installedCoreNotOnService": "O serviço está instalado, mas o núcleo não está em execução por meio dele. Verifique o núcleo e tente novamente.",
-        "installedProxyRestored": "O serviço está instalado, o núcleo está em execução por meio dele e a alteração do proxy do sistema foi aplicada."
+        "tunMode": "Modo TUN"
       }
     },
     "externalController": {
@@ -244,8 +233,6 @@
           "proxyGroupsDisplayMode": "Modo de Exibição dos Grupos de Proxy",
           "showOutboundModesInline": "Mostrar Modos de Saída em Linha",
           "commonTrayIcon": "Ícone Comum da Bandeja",
-          "systemProxyTrayIcon": "Ícone da Bandeja do Proxy do Sistema",
-          "tunTrayIcon": "Ícone da Bandeja do Tun",
           "enableTrayIcon": "Ativar Ícone da Bandeja",
           "enableTraySpeed": "Ativar Velocidade na Bandeja",
           "pauseRenderTrafficStatsOnBlur": "Pausar a renderização das estatísticas de tráfego quando sem foco"
@@ -281,8 +268,7 @@
       "fields": {
         "mixed": "Porta Mista",
         "socks": "Porta Socks",
-        "http": "Porta Http(s)",
-        "redir": "Porta Redir"
+        "http": "Porta Http(s)"
       },
       "actions": {
         "random": "Porta Aleatória"
@@ -460,34 +446,15 @@
       }
     },
     "sysproxy": {
-      "title": "Configurações do Proxy do Sistema",
       "fieldsets": {
         "currentStatus": "Proxy do Sistema Atual"
       },
       "fields": {
-        "enableStatus": "Status de Ativação:",
         "serverAddr": "Endereço do Servidor: ",
-        "pacUrl": "URL do PAC: ",
-        "proxyHost": "Host do Proxy",
-        "usePacMode": "Usar Modo PAC",
-        "proxyGuard": "Proteção do Proxy",
-        "guardDuration": "Duração da Proteção",
-        "alwaysUseDefaultBypass": "Sempre usar o Bypass Padrão",
-        "enableBypassCheck": "Validar Formato do Bypass do Proxy",
-        "proxyBypass": "Configurações de Bypass do Proxy: ",
-        "bypass": "Bypass: ",
-        "pacScriptContent": "Conteúdo do Script PAC"
-      },
-      "tooltips": {
-        "proxyGuard": "Ative para impedir que outros softwares modifiquem as configurações de proxy do sistema operacional"
+        "proxyBypass": "Configurações de Bypass do Proxy: "
       },
       "messages": {
-        "durationTooShort": "A duração do daemon do proxy não pode ser menor que 1 segundo",
-        "invalidBypass": "Formato de Bypass inválido",
         "invalidProxyHost": "Formato de host do proxy inválido"
-      },
-      "actions": {
-        "editPac": "Editar PAC"
       }
     },
     "tailscale": {
@@ -529,7 +496,6 @@
       "routes": "Additional device or subnet CIDRs",
       "acceptRoutes": "Accept advertised subnet routes for the listed destinations",
       "mode": "Private routing requires Rule mode. Global and Direct skip these rules.",
-      "tunHint": "Only traffic captured by Mihomo is routed. Enable TUN for apps and private addresses that bypass the system proxy. If this installs the service, save here again to sign in.",
       "conflict": "These ranges overlap local interfaces. Check for another VPN or the Tailscale app before continuing.",
       "override": "Use these routes",
       "starting": "Configuration saved. Starting Tailscale…",
@@ -539,29 +505,6 @@
       "approval": "Waiting for device approval by the network administrator.",
       "authorized": "Signed in. Waiting for Tailscale to finish connecting.",
       "unknown": "Connection unconfirmed. Check the core logs and test a device on your network."
-    },
-    "tun": {
-      "title": "Modo Tun",
-      "fields": {
-        "stack": "Stack do Tun",
-        "device": "Nome do Dispositivo",
-        "autoRoute": "Rota Automática",
-        "routeExcludeAddress": "Endereços Excluídos da Rota",
-        "strictRoute": "Rota Estrita",
-        "autoDetectInterface": "Detectar Interface Automaticamente",
-        "dnsHijack": "Sequestro de DNS",
-        "dnsMode": "Modo DNS",
-        "mtu": "Unidade Máxima de Transmissão"
-      },
-      "tooltips": {
-        "dnsHijack": "Use , para separar vários servidores DNS",
-        "dnsMode": "No macOS, Auto usa native quando o DNS Fake-IP está ativado; hijack requer Rota Estrita no Windows ou Redirecionamento Automático no Linux"
-      },
-      "messages": {
-        "applied": "Configurações Aplicadas",
-        "invalidRouteExcludeAddress": "Insira um bloco CIDR válido",
-        "routeExcludeAddressHint": "Somente CIDR IPv4/IPv6 é suportado, como 192.168.0.0/16 ou fd00::/8"
-      }
     },
     "dns": {
       "dialog": {
@@ -692,7 +635,6 @@
         "global": "Modo Global",
         "openOrCloseDashboard": "Abrir/Fechar Painel",
         "toggleSystemProxy": "Ativar/Desativar Proxy do Sistema",
-        "toggleTunMode": "Ativar/Desativar Modo Tun",
         "entryLightweightMode": "Entrar no Modo Leve",
         "direct": "Modo Direto",
         "reactivateProfiles": "Reativar Perfis"
@@ -713,23 +655,11 @@
         "modeUpdateFailed": "Falha ao alterar o modo de proxy",
         "restartFailed": "Falha ao reiniciar o núcleo",
         "startFailed": "Falha ao iniciar o núcleo",
-        "serviceCoreStopped": "O núcleo do serviço parou inesperadamente",
         "stopFailed": "Falha ao parar o núcleo"
       },
-      "clashService": {
-        "installFailed": "Falha ao instalar o serviço",
-        "uninstallFailed": "Falha ao desinstalar o serviço",
-        "reinstallFailed": "Falha ao reinstalar o serviço",
-        "repairFailed": "Falha ao reparar o serviço",
-        "sidecarFailed": "Falha ao continuar com o Sidecar",
-        "coreAlreadyRunning": "Não é possível iniciar o núcleo: já há um processo do núcleo em execução. Feche o aplicativo correspondente ou encerre o processo remanescente e tente novamente. Se o problema persistir, reinicie o computador."
-      },
       "sysproxy": {
-        "privilegeRequired": "Não é possível definir o proxy do sistema: o macOS recusou a alteração por falta de privilégios. Instale o serviço do Clash Verge; um administrador também pode desativar a exigência de senha de administrador para configurações do sistema, nas opções avançadas em Ajustes do Sistema → Privacidade e Segurança.",
         "directFallback": "Falha ao definir o proxy do sistema; o tráfego foi revertido para conexão direta.",
-        "guardStopped": "A proteção do proxy do sistema parou após falhar várias vezes ao executar. O proxy do sistema não está mais sendo mantido.",
-        "sidecarWhileServiceReady": "Não foi possível definir o proxy do sistema porque o núcleo ainda está em execução como Sidecar, embora o serviço do Clash Verge esteja pronto. Reinicie o núcleo para mudar para o modo serviço.",
-        "coreNotReady": "Não foi possível ativar o proxy do sistema porque o núcleo não está em execução. Inicie o núcleo (ou instale/repare o serviço do Clash Verge) e tente novamente."
+        "coreNotReady": "Não foi possível ativar o proxy do sistema porque o núcleo não está pronto. Aguarde um momento e tente novamente ou verifique a configuração do núcleo."
       }
     },
     "notifications": {
@@ -742,14 +672,6 @@
         "coreFallback": "O Mihomo Alpha não vem mais incluído no aplicativo, por isso o núcleo voltou para o Mihomo. Selecione-o novamente nas configurações do Núcleo do Clash para baixá-lo.",
         "geoDataUpdated": "GeoData Atualizado"
       },
-      "clashService": {
-        "appDataNotOwned": "O serviço se recusou a iniciar o núcleo porque, no disco, a pasta de dados do aplicativo não pertence à sua conta (comum quando a pasta pessoal está em um disco externo). Reparar o serviço não resolverá isso. Execute este comando em um terminal e reinicie o aplicativo:",
-        "installSuccess": "Serviço Instalado com Sucesso",
-        "permissionWritableReason": "Contas comuns podem modificar os arquivos do núcleo ou uma pasta superior, então o serviço se recusou a executar o núcleo com privilégios elevados.",
-        "permissionRejectedReason": "O serviço não conseguiu confirmar que os arquivos e pastas do núcleo são seguros para execução com privilégios elevados.",
-        "sidecarFallback": "O serviço não conseguiu iniciar o núcleo. Mudou para o modo Sidecar; o serviço continua indisponível.",
-        "uninstallSuccess": "Serviço Desinstalado com Sucesso"
-      },
       "updater": {
         "withClashProxySuccess": "Atualização com o proxy do Clash concluída com sucesso",
         "withClashProxyFailed": "A atualização falhou mesmo com o proxy do Clash"
@@ -760,10 +682,6 @@
     "clash": {
       "stopping": "Parando o Núcleo...",
       "restarting": "Reiniciando o Núcleo..."
-    },
-    "clashService": {
-      "installing": "Instalando o Serviço...",
-      "uninstalling": "Desinstalando o Serviço..."
     }
   },
   "search": {

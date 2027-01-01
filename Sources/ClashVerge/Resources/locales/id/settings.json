@@ -12,7 +12,7 @@
     "system": {
       "title": "Pengaturan Sistem",
       "toggles": {
-        "tunMode": "Mode Tun (NIC Virtual)",
+        "tunMode": "Mode TUN",
         "systemProxy": "Proksi Sistem"
       },
       "tooltips": {
@@ -24,30 +24,19 @@
       },
       "notifications": {
         "tunMode": {
-          "autoDisabled": "TUN Mode was disabled because the Network Extension is unavailable",
-          "autoDisableFailed": "Failed to disable TUN Mode automatically"
+          "autoDisabled": "Mode TUN dinonaktifkan otomatis karena Ekstensi Jaringan tidak tersedia atau belum disetujui"
         }
       }
     },
     "proxyControl": {
       "tooltips": {
         "systemProxy": "Aktifkan untuk mengubah pengaturan proksi sistem operasi. Jika pengaktifan gagal, ubah pengaturan proksi sistem operasi secara manual",
-        "tunMode": "TUN (Network Extension) mode: transparently captures system TCP/UDP/DNS traffic through a macOS system extension, without a root helper or mihomo TUN device.",
-        "tunUnavailable": "TUN mode needs the Clash Verge Network Extension approved in System Settings → General → Login Items & Extensions → Network Extensions."
-      },
-      "actions": {
-        "installService": "Instal Layanan",
-        "uninstallService": "Uninstall Service",
-        "switchToServiceMode": "Beralih ke mode layanan"
+        "tunMode": "Mode TUN (Network Extension): meneruskan lalu lintas TCP, UDP, dan DNS secara transparan melalui ekstensi sistem macOS, tanpa helper root atau perangkat TUN mihomo.",
+        "tunUnavailable": "Mode TUN dan Proxy Sistem tidak dapat aktif bersamaan. Nonaktifkan yang lain terlebih dahulu; mode TUN juga memerlukan build bertanda tangan dan persetujuan Ekstensi Jaringan di Pengaturan Sistem → Umum → Item Login & Ekstensi → Ekstensi Jaringan."
       },
       "fields": {
         "systemProxy": "Proksi Sistem",
-        "tunMode": "Mode Tun (NIC Virtual)"
-      },
-      "messages": {
-        "installedCheckProxy": "Layanan terpasang dan inti berjalan melaluinya. Periksa sakelar proxy sistem dan ulangi perubahan Anda jika belum diterapkan.",
-        "installedCoreNotOnService": "Layanan terpasang, tetapi inti tidak berjalan melaluinya. Periksa inti lalu coba lagi.",
-        "installedProxyRestored": "Layanan telah dipasang, core berjalan melaluinya, dan perubahan proxy sistem Anda telah diterapkan."
+        "tunMode": "Mode TUN"
       }
     },
     "externalController": {
@@ -244,8 +233,6 @@
           "proxyGroupsDisplayMode": "Proxy Groups Display Mode",
           "showOutboundModesInline": "Show Outbound Modes Inline",
           "commonTrayIcon": "Ikon Tray Umum",
-          "systemProxyTrayIcon": "Ikon Tray Proksi Sistem",
-          "tunTrayIcon": "Ikon Tray Tun",
           "enableTrayIcon": "Enable Tray Icon",
           "enableTraySpeed": "Aktifkan Tray Speed",
           "pauseRenderTrafficStatsOnBlur": "Jeda render statistik lalu lintas saat jendela tidak fokus"
@@ -281,8 +268,7 @@
       "fields": {
         "mixed": "Port Campuran",
         "socks": "Port Socks",
-        "http": "Port Http(s)",
-        "redir": "Port Redir"
+        "http": "Port Http(s)"
       },
       "actions": {
         "random": "Port Acak"
@@ -460,34 +446,15 @@
       }
     },
     "sysproxy": {
-      "title": "Pengaturan Proksi Sistem",
       "fieldsets": {
         "currentStatus": "Proksi Sistem Saat Ini"
       },
       "fields": {
-        "enableStatus": "Status Pengaktifan:",
         "serverAddr": "Alamat Server: ",
-        "pacUrl": "URL PAC: ",
-        "proxyHost": "Host Proksi",
-        "usePacMode": "Gunakan Mode PAC",
-        "proxyGuard": "Penjaga Proksi",
-        "guardDuration": "Durasi Penjagaan",
-        "alwaysUseDefaultBypass": "Selalu gunakan Bypass Default",
-        "enableBypassCheck": "Validasi format bypass proksi",
-        "proxyBypass": "Pengaturan Bypass Proksi: ",
-        "bypass": "Bypass: ",
-        "pacScriptContent": "Konten Skrip PAC"
-      },
-      "tooltips": {
-        "proxyGuard": "Aktifkan untuk mencegah perangkat lunak lain mengubah pengaturan proksi sistem operasi"
+        "proxyBypass": "Pengaturan Bypass Proksi: "
       },
       "messages": {
-        "durationTooShort": "Durasi Daemon Proksi Tidak Boleh Kurang dari 1 Detik",
-        "invalidBypass": "Format Bypass Tidak Valid",
         "invalidProxyHost": "Format Host Proksi Tidak Valid"
-      },
-      "actions": {
-        "editPac": "Ubah PAC"
       }
     },
     "tailscale": {
@@ -529,7 +496,6 @@
       "routes": "Additional device or subnet CIDRs",
       "acceptRoutes": "Accept advertised subnet routes for the listed destinations",
       "mode": "Private routing requires Rule mode. Global and Direct skip these rules.",
-      "tunHint": "Only traffic captured by Mihomo is routed. Enable TUN for apps and private addresses that bypass the system proxy. If this installs the service, save here again to sign in.",
       "conflict": "These ranges overlap local interfaces. Check for another VPN or the Tailscale app before continuing.",
       "override": "Use these routes",
       "starting": "Configuration saved. Starting Tailscale…",
@@ -539,29 +505,6 @@
       "approval": "Waiting for device approval by the network administrator.",
       "authorized": "Signed in. Waiting for Tailscale to finish connecting.",
       "unknown": "Connection unconfirmed. Check the core logs and test a device on your network."
-    },
-    "tun": {
-      "title": "Mode Tun (NIC Virtual)",
-      "fields": {
-        "stack": "Tumpukan Tun",
-        "device": "Device Name",
-        "autoRoute": "Rute Otomatis",
-        "routeExcludeAddress": "Alamat Pengecualian Rute",
-        "strictRoute": "Rute Ketat",
-        "autoDetectInterface": "Deteksi Antarmuka Otomatis",
-        "dnsHijack": "Pembajakan DNS",
-        "dnsMode": "Mode DNS",
-        "mtu": "Unit Transmisi Maksimum"
-      },
-      "tooltips": {
-        "dnsHijack": "Please use , to separate multiple DNS servers",
-        "dnsMode": "Di macOS, Auto menggunakan native saat DNS Fake-IP aktif; hijack memerlukan Rute Ketat di Windows atau Auto Redirect di Linux"
-      },
-      "messages": {
-        "applied": "Pengaturan Diterapkan",
-        "invalidRouteExcludeAddress": "Masukkan blok CIDR yang valid",
-        "routeExcludeAddressHint": "Hanya CIDR IPv4/IPv6 yang didukung, seperti 192.168.0.0/16 atau fd00::/8"
-      }
     },
     "dns": {
       "dialog": {
@@ -692,7 +635,6 @@
         "global": "Mode Global",
         "openOrCloseDashboard": "Buka/Tutup Dasbor",
         "toggleSystemProxy": "Aktifkan/Nonaktifkan Proksi Sistem",
-        "toggleTunMode": "Aktifkan/Nonaktifkan Mode Tun",
         "entryLightweightMode": "Entry Lightweight Mode",
         "direct": "Mode Langsung",
         "reactivateProfiles": "Reaktivasi Profil"
@@ -713,23 +655,11 @@
         "modeUpdateFailed": "Gagal mengubah mode proxy",
         "restartFailed": "Gagal memulai ulang core",
         "startFailed": "Gagal memulai core",
-        "serviceCoreStopped": "Core yang dijalankan layanan berhenti secara tak terduga",
         "stopFailed": "Gagal menghentikan core"
       },
-      "clashService": {
-        "installFailed": "Gagal memasang layanan",
-        "uninstallFailed": "Gagal mencopot layanan",
-        "reinstallFailed": "Gagal memasang ulang layanan",
-        "repairFailed": "Gagal memperbaiki layanan",
-        "sidecarFailed": "Gagal melanjutkan dengan Sidecar",
-        "coreAlreadyRunning": "Tidak dapat memulai inti: proses inti sudah berjalan. Tutup aplikasi terkait atau hentikan proses yang tersisa, lalu coba lagi. Jika masalah berlanjut, mulai ulang komputer."
-      },
       "sysproxy": {
-        "privilegeRequired": "Tidak dapat mengatur proxy sistem: macOS menolak perubahan ini karena hak akses tidak mencukupi. Pasang layanan Clash Verge; jika Anda administrator, Anda juga dapat mematikan keharusan kata sandi administrator untuk pengaturan seluruh sistem di opsi lanjutan Pengaturan Sistem → Privasi & Keamanan.",
         "directFallback": "Gagal mengatur proxy sistem; lalu lintas dikembalikan ke koneksi langsung.",
-        "guardStopped": "Penjaga proxy sistem berhenti setelah gagal beberapa kali berturut-turut. Proxy sistem tidak lagi dipertahankan secara otomatis.",
-        "sidecarWhileServiceReady": "Proxy sistem tidak dapat diatur: layanan Clash Verge sudah siap, tetapi inti masih berjalan sebagai Sidecar. Mulai ulang inti untuk beralih ke mode layanan.",
-        "coreNotReady": "Proxy sistem tidak dapat diaktifkan karena inti tidak berjalan. Jalankan inti (atau pasang/perbaiki layanan Clash Verge) lalu coba lagi."
+        "coreNotReady": "Proxy sistem tidak dapat diaktifkan karena inti belum siap. Tunggu sebentar lalu coba lagi atau periksa konfigurasi inti."
       }
     },
     "notifications": {
@@ -742,14 +672,6 @@
         "coreFallback": "Mihomo Alpha tidak lagi disertakan dalam aplikasi, sehingga inti dikembalikan ke Mihomo. Pilih lagi di pengaturan Inti Clash untuk mengunduhnya.",
         "geoDataUpdated": "GeoData Diperbarui"
       },
-      "clashService": {
-        "appDataNotOwned": "Layanan menolak memulai inti karena, di disk, folder data aplikasi tidak dimiliki oleh akun Anda (sering terjadi jika folder beranda berada di drive eksternal). Memperbaiki layanan tidak akan mengatasinya. Jalankan perintah ini di terminal, lalu mulai ulang aplikasi:",
-        "installSuccess": "Layanan Berhasil Diinstal",
-        "permissionWritableReason": "Akun biasa dapat mengubah berkas inti atau folder induknya, sehingga layanan menolak menjalankan inti dengan hak istimewa.",
-        "permissionRejectedReason": "Layanan tidak dapat memastikan bahwa berkas dan folder inti aman dijalankan dengan hak istimewa.",
-        "sidecarFallback": "Layanan tidak dapat memulai inti. Beralih ke mode Sidecar; layanan masih tidak tersedia.",
-        "uninstallSuccess": "Layanan Berhasil Dicopot"
-      },
       "updater": {
         "withClashProxySuccess": "Update with Clash proxy successfully",
         "withClashProxyFailed": "Update failed even with Clash proxy"
@@ -760,10 +682,6 @@
     "clash": {
       "stopping": "Stopping Core...",
       "restarting": "Restarting Core..."
-    },
-    "clashService": {
-      "installing": "Memasang Layanan...",
-      "uninstalling": "Uninstalling Service..."
     }
   },
   "search": {

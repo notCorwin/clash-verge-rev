@@ -185,6 +185,39 @@ final class MihomoAPITests: XCTestCase {
         XCTAssertEqual(snapshot?.downloadTotal, 1)
         XCTAssertNil(MihomoStream.parseTraffic("not json"))
     }
+
+    func testIPv6ControllerHostsProduceValidURLs() async throws {
+        XCTAssertEqual(MihomoAPI.urlHostComponent("::1"), "[::1]")
+        XCTAssertEqual(MihomoAPI.urlHostComponent("[::1]"), "[::1]")
+        XCTAssertEqual(MihomoAPI.urlHostComponent("127.0.0.1"), "127.0.0.1")
+
+        var captured: URLRequest?
+        MihomoMockURLProtocol.handler = { request in
+            captured = request
+            return self.response(request, body: #"{"version":"v1.19.0"}"#)
+        }
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [MihomoMockURLProtocol.self]
+        let session = URLSession(configuration: configuration)
+        let api = MihomoAPI(host: "::1", port: 9097, secret: "s", session: session)
+        defer { session.invalidateAndCancel() }
+        _ = try await api.version()
+        let url = try XCTUnwrap(captured?.url)
+        XCTAssertEqual(url.absoluteString, "http://[::1]:9097/version")
+
+        let bracketedSession = URLSession(configuration: configuration)
+        let bracketedAPI = MihomoAPI(host: "[2001:db8::1]", port: 9097, secret: "", session: bracketedSession)
+        defer { bracketedSession.invalidateAndCancel() }
+        _ = try await bracketedAPI.version()
+        XCTAssertEqual(captured?.url?.absoluteString, "http://[2001:db8::1]:9097/version")
+    }
+
+    func testWebSocketURLsForIPv6Hosts() {
+        let traffic = MihomoStream.webSocketURL(host: "::1", port: 9097, channel: .traffic)
+        XCTAssertEqual(traffic?.absoluteString, "ws://[::1]:9097/traffic")
+        let logs = MihomoStream.webSocketURL(host: "2001:db8::2", port: 9097, channel: .logs(level: "warning"))
+        XCTAssertEqual(logs?.absoluteString, "ws://[2001:db8::2]:9097/logs?level=warning")
+    }
 }
 
 private extension RuleItem {

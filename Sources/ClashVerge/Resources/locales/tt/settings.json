@@ -12,7 +12,7 @@
     "system": {
       "title": "Система көйләүләре",
       "toggles": {
-        "tunMode": "Tun режимы (виртуаль челтәр адаптеры)",
+        "tunMode": "TUN режимы",
         "systemProxy": "Системалы прокси"
       },
       "tooltips": {
@@ -24,30 +24,19 @@
       },
       "notifications": {
         "tunMode": {
-          "autoDisabled": "TUN Mode was disabled because the Network Extension is unavailable",
-          "autoDisableFailed": "Failed to disable TUN Mode automatically"
+          "autoDisabled": "Челтәр киңәйтмәсе мөмкин түгел яки расланмаганга күрә TUN режимы автоматик рәвештә сүндерелде"
         }
       }
     },
     "proxyControl": {
       "tooltips": {
         "systemProxy": "Системалы прокси көйләүләрен үзгәртү рөхсәтен бирегез. Әгәр рөхсәт алу мөмкин түгел икән, прокси көйләүләрен кулдан үзгәртегез",
-        "tunMode": "TUN (Network Extension) mode: transparently captures system TCP/UDP/DNS traffic through a macOS system extension, without a root helper or mihomo TUN device.",
-        "tunUnavailable": "TUN mode needs the Clash Verge Network Extension approved in System Settings → General → Login Items & Extensions → Network Extensions."
-      },
-      "actions": {
-        "installService": "Хезмәтне урнаштыру",
-        "uninstallService": "Uninstall Service",
-        "switchToServiceMode": "Хезмәт режимына күчү"
+        "tunMode": "TUN (Network Extension) режимы: TCP, UDP һәм DNS трафигын macOS система киңәйтмәсе аша үтә күренмәле рәвештә проксили, root ярдәмчесе яки mihomo TUN җайланмасы кирәк түгел.",
+        "tunUnavailable": "TUN режимы һәм система проксисын бер үк вакытта кабызып булмый. Башта икенчесен сүндерегез; TUN режимы өчен шулай ук имзаланган җыю һәм Челтәр киңәйтмәсен Система көйләнмәләре → Гомуми → Керү элементлары һәм киңәйтмәләр → Челтәр киңәйтмәләре бүлегендә раслау кирәк."
       },
       "fields": {
         "systemProxy": "Системалы прокси",
-        "tunMode": "Tun режимы (виртуаль челтәр адаптеры)"
-      },
-      "messages": {
-        "installedCheckProxy": "Хезмәт урнаштырылды, ядро хезмәт аша эшли. Система проксие тоткычын тикшерегез; үзгәреш эшләмәгән булса, кабатлагыз.",
-        "installedCoreNotOnService": "Хезмәт урнаштырылды, әмма ядро хезмәт аша эшләми. Ядро халәтен тикшереп кабат карагыз.",
-        "installedProxyRestored": "Хезмәт урнаштырылды, үзәк аның аша эшли, һәм система прокси үзгәрешегез кулланылды."
+        "tunMode": "TUN режимы"
       }
     },
     "externalController": {
@@ -244,8 +233,6 @@
           "proxyGroupsDisplayMode": "Proxy Groups Display Mode",
           "showOutboundModesInline": "Show Outbound Modes Inline",
           "commonTrayIcon": "Гомуми трей иконкасы",
-          "systemProxyTrayIcon": "Системалы прокси иконкасы",
-          "tunTrayIcon": "Tun (виртуаль адаптер) иконкасы",
           "enableTrayIcon": "Enable Tray Icon",
           "enableTraySpeed": "Трей скоростьне үстерү",
           "pauseRenderTrafficStatsOnBlur": "Фокус югалганда трафик статистикасын сызуны туктатып тору"
@@ -281,8 +268,7 @@
       "fields": {
         "mixed": "Катнаш прокси порты",
         "socks": "Socks прокси порты",
-        "http": "HTTP(s) прокси порты",
-        "redir": "Redir — үтә күренмәле прокси порты"
+        "http": "HTTP(s) прокси порты"
       },
       "actions": {
         "random": "Очраклы порт"
@@ -460,34 +446,15 @@
       }
     },
     "sysproxy": {
-      "title": "Системалы прокси көйләүләре",
       "fieldsets": {
         "currentStatus": "Агымдагы системалы прокси"
       },
       "fields": {
-        "enableStatus": "Активлаштыру статусы",
         "serverAddr": "Сервер адресы",
-        "pacUrl": "PAC адресы",
-        "proxyHost": "Прокси хосты",
-        "usePacMode": "PAC режимын куллану",
-        "proxyGuard": "Прокси саклаучы",
-        "guardDuration": "Саклау вакыты",
-        "alwaysUseDefaultBypass": "Һәрвакыт төп Bypass-ны куллану",
-        "enableBypassCheck": "Прокси урап узу форматын тикшерү",
-        "proxyBypass": "Проксины әйләнеп узу:",
-        "bypass": "Әйләнеп узу:",
-        "pacScriptContent": "PAC скрипты эчтәлеге"
-      },
-      "tooltips": {
-        "proxyGuard": "Системалы прокси көйләүләрен чит программа үзгәртмәсен өчен шушы функцияне кабызыгыз"
+        "proxyBypass": "Проксины әйләнеп узу:"
       },
       "messages": {
-        "durationTooShort": "Прокси-демон эш вакыты 1 секундтан ким була алмый",
-        "invalidBypass": "Дөрес булмаган Bypass форматы",
         "invalidProxyHost": "Прокси хосты форматы дөрес түгел"
-      },
-      "actions": {
-        "editPac": "Үзгәртү PAC"
       }
     },
     "tailscale": {
@@ -529,7 +496,6 @@
       "routes": "Additional device or subnet CIDRs",
       "acceptRoutes": "Accept advertised subnet routes for the listed destinations",
       "mode": "Private routing requires Rule mode. Global and Direct skip these rules.",
-      "tunHint": "Only traffic captured by Mihomo is routed. Enable TUN for apps and private addresses that bypass the system proxy. If this installs the service, save here again to sign in.",
       "conflict": "These ranges overlap local interfaces. Check for another VPN or the Tailscale app before continuing.",
       "override": "Use these routes",
       "starting": "Configuration saved. Starting Tailscale…",
@@ -539,29 +505,6 @@
       "approval": "Waiting for device approval by the network administrator.",
       "authorized": "Signed in. Waiting for Tailscale to finish connecting.",
       "unknown": "Connection unconfirmed. Check the core logs and test a device on your network."
-    },
-    "tun": {
-      "title": "Tun режимы (виртуаль челтәр адаптеры)",
-      "fields": {
-        "stack": "Стек",
-        "device": "Device Name",
-        "autoRoute": "Авто-маршрутлау",
-        "routeExcludeAddress": "Route Exclude Address",
-        "strictRoute": "Катгый маршрутлау",
-        "autoDetectInterface": "Интерфейсны автоматик ачыклау",
-        "dnsHijack": "DNS'ны үзгәртеп тоту (hijack)",
-        "dnsMode": "DNS режиме",
-        "mtu": "MTU (макс. тапшыру берәмлеге)"
-      },
-      "tooltips": {
-        "dnsHijack": "Please use , to separate multiple DNS servers",
-        "dnsMode": "macOS системасында Fake-IP DNS кабызылганда Auto native режимын куллана; hijack өчен Windows'ta Катгый маршрутлау яки Linux'ta Auto Redirect кирәк"
-      },
-      "messages": {
-        "applied": "Көйләүләр кулланылды",
-        "invalidRouteExcludeAddress": "Дөрес CIDR блогын кертегез",
-        "routeExcludeAddressHint": "IPv4/IPv6 CIDR блоклары гына хуплана, мәсәлән 192.168.0.0/16 яки fd00::/8"
-      }
     },
     "dns": {
       "dialog": {
@@ -692,7 +635,6 @@
         "global": "Глобаль режим",
         "openOrCloseDashboard": "Панельне ачу/ябу",
         "toggleSystemProxy": "Системалы проксины кабызу/сүндерү",
-        "toggleTunMode": "Tun режимын кабызу/сүндерү",
         "entryLightweightMode": "Entry Lightweight Mode",
         "direct": "Туры режим",
         "reactivateProfiles": "Профильләрне янәдән активлаштыру"
@@ -713,23 +655,11 @@
         "modeUpdateFailed": "Прокси режимын үзгәртеп булмады",
         "restartFailed": "Ядрону яңадан башлап булмады",
         "startFailed": "Ядрону башлап булмады",
-        "serviceCoreStopped": "Хезмәт эшләткән ядро көтмәгәндә туктады",
         "stopFailed": "Ядрону туктатып булмады"
       },
-      "clashService": {
-        "installFailed": "Хезмәтне урнаштырып булмады",
-        "uninstallFailed": "Хезмәтне бетереп булмады",
-        "reinstallFailed": "Хезмәтне яңадан урнаштырып булмады",
-        "repairFailed": "Хезмәтне төзәтеп булмады",
-        "sidecarFailed": "Sidecar белән дәвам итеп булмады",
-        "coreAlreadyRunning": "Төшне башлап булмый: төш процессы инде эшли. Тиешле кушымтаны ябыгыз яки калган процессны тәмамлагыз һәм яңадан сынап карагыз. Проблема хәл ителмәсә, санакны яңадан кабызыгыз."
-      },
       "sysproxy": {
-        "privilegeRequired": "Система проксиен көйләп булмый: хокуклар җитмәгәнгә күрә macOS бу үзгәрешне кире какты. Clash Verge хезмәтен урнаштырыгыз; әгәр сез администратор булсагыз, Система көйләнмәләре → Шәхсилек вә иминлек бүлегенең өстәмә параметрларында, система дәрәҗәсендәге көйләнмәләр өчен администратор паролен таләп итүне сүндерә аласыз.",
         "directFallback": "Система проксиен көйләү уңышсыз булды; трафик туры тоташуга кайтарылды.",
-        "guardStopped": "Система проксие сакчысы берничә тапкыр рәттән уңышсыз булганнан соң туктады. Система проксие бүтән автоматик рәвештә саклап торылмый.",
-        "sidecarWhileServiceReady": "Система проксиен көйләп булмады: Clash Verge хезмәте әзер, әмма ядро һаман Sidecar буларак эшли. Хезмәт режимына күчәр өчен ядрону яңадан эшләтегез.",
-        "coreNotReady": "Система проксиен кабызып булмады: ядро эшләми. Ядрону җибәрегез (яки Clash Verge хезмәтен урнаштырыгыз/төзәтегез) һәм тагын бер тапкыр карагыз."
+        "coreNotReady": "Система проксиен кабызып булмады: ядро әзер түгел. Бераз көтеп, тагын бер тапкыр карагыз яки ядро көйләмен тикшерегез."
       }
     },
     "notifications": {
@@ -742,14 +672,6 @@
         "coreFallback": "Mihomo Alpha инде кушымта белән бергә килми, шуңа күрә Mihomo ядросына күчерелде. Аны йөкләү өчен Clash ядросы көйләүләрендә яңадан сайлагыз.",
         "geoDataUpdated": "GeoData яңартылды"
       },
-      "clashService": {
-        "appDataNotOwned": "Хезмәт төшне эшләтеп җибәрүдән баш тартты, чөнки дисктагы кушымта мәгълүматлары папкасының хуҗасы сезнең хисап язмасы түгел (өй папкасы тышкы дискта булганда еш очрый). Хезмәтне төзәтү моны хәл итмәячәк. Бу боерыкны терминалда башкарыгыз, аннары кушымтаны яңадан җибәрегез:",
-        "installSuccess": "Сервис уңышлы урнаштырылды",
-        "permissionWritableReason": "Гади хисап язмалары төш файлларын яки өске папканы үзгәртә ала, шуңа күрә хезмәт төшне югары хокуклар белән эшләтүдән баш тартты.",
-        "permissionRejectedReason": "Хезмәт төш файлларын һәм папкаларын югары хокуклар белән имин эшләтеп булачагын раслый алмады.",
-        "sidecarFallback": "Хезмәт төшне эшләтеп җибәрә алмады. Эш Sidecar режимында дәвам итә; хезмәт һаман да эшләми.",
-        "uninstallSuccess": "Сервис уңышлы салдырылды"
-      },
       "updater": {
         "withClashProxySuccess": "Update with Clash proxy successfully",
         "withClashProxyFailed": "Update failed even with Clash proxy"
@@ -760,10 +682,6 @@
     "clash": {
       "stopping": "Stopping Core...",
       "restarting": "Restarting Core..."
-    },
-    "clashService": {
-      "installing": "Хезмәт урнаштырыла...",
-      "uninstalling": "Uninstalling Service..."
     }
   },
   "search": {

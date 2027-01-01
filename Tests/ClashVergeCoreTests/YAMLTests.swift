@@ -499,4 +499,187 @@ final class YAMLTests: XCTestCase {
         XCTAssertEqual(value["valid"]?.intValue, 42)
         XCTAssertEqual(value["valid_text"]?.intValue, 42)
     }
+
+    func testCommentsAreStrippedBeforeStructureDetectionAndKeptInScalars() throws {
+        let value = try YAMLValue.parse("""
+        # a: b
+        key: value # note: direct
+        "quoted # key": "quoted: # value" # trailing: comment
+        script: | # note: header
+          # keep: this
+          text # also keep
+        rules:
+          - DOMAIN,foo,DIRECT # note: direct
+          - "DOMAIN,bar,DIRECT # note: quoted"
+          - 'single: # keep'
+          - "DOMAIN,baz,DIRECT" # note: direct
+        """)
+        let object = try XCTUnwrap(value.objectValue)
+        XCTAssertNil(object["# a"])
+        XCTAssertEqual(object["key"]?.stringValue, "value")
+        XCTAssertEqual(object["quoted # key"]?.stringValue, "quoted: # value")
+        XCTAssertEqual(object["script"]?.stringValue, "# keep: this\ntext # also keep\n")
+        XCTAssertEqual(object["rules"]?.arrayValue?.compactMap(\.stringValue), [
+            "DOMAIN,foo,DIRECT",
+            "DOMAIN,bar,DIRECT # note: quoted",
+            "single: # keep",
+            "DOMAIN,baz,DIRECT",
+        ])
+
+        XCTAssertEqual(try YAMLValue.parse("plain # a: b\n").stringValue, "plain")
+        XCTAssertTrue(try YAMLValue.parse("# a: b\n\n").isNull)
+    }
+
+    func testLargeMultilineQuotedAndFlowInputsParseLinearly() throws {
+        let partCount = 1_200
+        var yaml = "quoted: \"begin\n"
+        for index in 0..<partCount {
+            yaml += "  part-\(index)\n"
+        }
+        yaml += "  end\"\n"
+        let quoted = try YAMLValue.parse(yaml)
+        let expected = "begin " + (0..<partCount).map { "part-\($0)" }.joined(separator: " ") + " end"
+        XCTAssertEqual(quoted["quoted"]?.stringValue, expected)
+
+        let items = (0..<800).map { "\"item-\($0) # frag: \($0)\"" }.joined(separator: ", ")
+        let flowYAML = "items: [" + items + "]\n"
+        let flow = try YAMLValue.parse(flowYAML)
+        let array = try XCTUnwrap(flow["items"]?.arrayValue)
+        XCTAssertEqual(array.count, 800)
+        XCTAssertEqual(array.first?.stringValue, "item-0 # frag: 0")
+        XCTAssertEqual(array.last?.stringValue, "item-799 # frag: 799")
+    }
+
+    func testAliasExpansionBudgetRejectsBombsAndDeepExpansion() throws {
+        let bomb = """
+        a: &a [x, x, x, x]
+        b: &b [*a, *a, *a, *a]
+        c: &c [*b, *b, *b, *b]
+        d: &d [*c, *c, *c, *c]
+        e: &e [*d, *d, *d, *d]
+        """
+        XCTAssertThrowsError(try YAMLValue.parse(bomb, aliasNodeBudget: 200, aliasDepthLimit: 16)) { error in
+            XCTAssertTrue(error is YAMLError)
+        }
+        XCTAssertThrowsError(try YAMLValue.parse("a: &a [x, x, x, x]\nref: *a\n", aliasNodeBudget: 3, aliasDepthLimit: 16)) { error in
+            XCTAssertTrue(error is YAMLError)
+        }
+
+        let deep = "a: &a [x]\nb: &b [*a]\nc: [*b]\n"
+        XCTAssertThrowsError(try YAMLValue.parse(deep, aliasNodeBudget: 1_000, aliasDepthLimit: 2)) { error in
+            guard let yamlError = error as? YAMLError else {
+                XCTFail("Expected YAMLError, got \(error)")
+                return
+            }
+            XCTAssertTrue(yamlError.message.contains("deep"))
+        }
+
+        let valid = "base: &b {a: 1}\nref: *b\n"
+        let validValue = try YAMLValue.parse(valid, aliasNodeBudget: 20, aliasDepthLimit: 16)
+        XCTAssertEqual(validValue["ref"]?.objectValue?["a"]?.intValue, 1)
+    }
+
+    func testAliasExpansionByteBudgetRejectsLargeScalarAliases() throws {
+        let large = String(repeating: "x", count: 1024 * 1024)
+        let aliases = (0..<10_000).map { "k\($0): *a" }.joined(separator: "\n")
+        let yaml = "a: &a \"\(large)\"\n" + aliases + "\n"
+        XCTAssertThrowsError(try YAMLValue.parse(yaml)) { error in
+            XCTAssertTrue(error is YAMLError)
+        }
+
+        let smallAlias = "a: &a \"0123456789\"\nref: *a\n"
+        XCTAssertThrowsError(try YAMLValue.parse(
+            smallAlias,
+            aliasNodeBudget: 100,
+            aliasDepthLimit: 16,
+            aliasByteBudget: 8
+        )) { error in
+            XCTAssertTrue(error is YAMLError)
+        }
+
+        var normal = "proxies:\n"
+        for index in 0..<2_000 {
+            normal += "  - name: node-\(index)\n    type: ss\n    port: 443\n"
+        }
+        let parsedNormal = try YAMLValue.parse(normal)
+        XCTAssertEqual(parsedNormal["proxies"]?.arrayValue?.count, 2_000)
+
+        let valid = try YAMLValue.parse("base: &b \"hello\"\nref: *b\n")
+        XCTAssertEqual(valid["ref"]?.stringValue, "hello")
+    }
+
+    func testMultilineDoubleQuotedFoldingHandlesEscapedBreaksAndBlankLines() throws {
+        let escaped = try YAMLValue.parse("k: \"a\\\n  b\"\n")
+        XCTAssertEqual(escaped["k"]?.stringValue, "ab")
+
+        let blank = try YAMLValue.parse("k: \"a\n\n  b\"\n")
+        XCTAssertEqual(blank["k"]?.stringValue, "a\nb")
+
+        let twoBlank = try YAMLValue.parse("k: \"a\n\n\n  b\"\n")
+        XCTAssertEqual(twoBlank["k"]?.stringValue, "a\n\nb")
+
+        let folded = try YAMLValue.parse("k: \"one\n  two\"\n")
+        XCTAssertEqual(folded["k"]?.stringValue, "one two")
+
+        let flow = try YAMLValue.parse("k: [\"a\n\n  b\", \"c\\\n  d\"]\n")
+        XCTAssertEqual(flow["k"]?.arrayValue?.compactMap(\.stringValue), ["a\nb", "cd"])
+    }
+
+    func testDoubleQuotedOutputEscapesC1ControlsAndUnicodeLineSeparators() throws {
+        var controls = ""
+        for code in UInt32(0x7F)...UInt32(0x9F) {
+            controls.unicodeScalars.append(Unicode.Scalar(code)!)
+        }
+        let value = YAMLValue.object([
+            "controls": .string(controls),
+            "key\u{7F}\u{85}\u{2028}": .string("\u{2028}:\u{2029}"),
+            "separators": .string("a\u{2028}b\u{2029}c"),
+        ])
+        let serialized = value.serialize()
+        XCTAssertFalse(serialized.unicodeScalars.contains { scalar in
+            let code = scalar.value
+            return (code >= 0x7F && code <= 0x9F) || code == 0x2028 || code == 0x2029
+        })
+        XCTAssertTrue(serialized.contains("\\u007F"))
+        XCTAssertTrue(serialized.contains("\\u0080"))
+        XCTAssertTrue(serialized.contains("\\u009F"))
+        XCTAssertTrue(serialized.contains("\\u2028"))
+        XCTAssertTrue(serialized.contains("\\u2029"))
+        XCTAssertEqual(try YAMLValue.parse(serialized), value)
+    }
+
+    func testRejectsTrailingContentMultipleDocumentsDuplicateKeysInvalidMergeAndTabIndentation() throws {
+        let invalidDocuments = [
+            "a: 1\nplain trailing\n",
+            "a: 1\n- item\n",
+            "foo\nbar\n",
+            "[1, 2] trailing\n",
+            "a: [1, 2] trailing\n",
+            "a: \"value\" trailing\n",
+            "a: 1\n---\nb: 2\n",
+            "---\n---\na: 1\n",
+            "a: 1\n--- # second\nb: 2\n",
+            "a: 1\na: 2\n",
+            "\"a\": 1\na: 2\n",
+            "nested:\n  a: 1\n  a: 2\n",
+            "flow: {a: 1, a: 2}\n",
+            "<<: 42\n",
+            "<<: [a, b]\n",
+            "base: &b {a: 1}\nm:\n  <<: [*b, 3]\n",
+            "m: {<<: 42}\n",
+            "a:\n\tb: 1\n",
+            "\ta: 1\n",
+            "a:\n  \tb: 1\n",
+            "- a\n\t- b\n",
+        ]
+        for document in invalidDocuments {
+            XCTAssertThrowsError(try YAMLValue.parse(document), "Expected error for: \(document.debugDescription)") { error in
+                XCTAssertTrue(error is YAMLError, "Expected YAMLError for \(document.debugDescription), got \(error)")
+            }
+        }
+
+        // Tabs after the mapping colon and inside block scalar content remain legal.
+        XCTAssertEqual(try YAMLValue.parse("a:\t1\n")["a"]?.intValue, 1)
+        XCTAssertEqual(try YAMLValue.parse("text: |\n  \tfoo\n")["text"]?.stringValue, "\tfoo\n")
+    }
 }

@@ -12,7 +12,7 @@
     "system": {
       "title": "系统设置",
       "toggles": {
-        "tunMode": "虚拟网卡模式",
+        "tunMode": "TUN 模式",
         "systemProxy": "系统代理"
       },
       "tooltips": {
@@ -24,30 +24,19 @@
       },
       "notifications": {
         "tunMode": {
-          "autoDisabled": "由于网络扩展不可用，TUN 模式已自动关闭",
-          "autoDisableFailed": "自动关闭 TUN 模式失败"
+          "autoDisabled": "由于网络扩展不可用或未获批准，TUN 模式已自动关闭"
         }
       }
     },
     "proxyControl": {
       "tooltips": {
         "systemProxy": "修改操作系统的代理设置，如果开启失败，可手动修改操作系统的代理设置",
-        "tunMode": "TUN（网络扩展）模式：通过 macOS 系统扩展透明接管系统 TCP/UDP/DNS 流量，无需 root 辅助程序或 mihomo TUN 设备。",
-        "tunUnavailable": "TUN 模式需要在“系统设置 → 通用 → 登录项与扩展 → 网络扩展”中允许 Clash Verge 网络扩展。"
-      },
-      "actions": {
-        "installService": "安装服务",
-        "uninstallService": "卸载服务",
-        "switchToServiceMode": "切换到服务模式"
+        "tunMode": "TUN（网络扩展）模式：通过 macOS 系统扩展透明代理 TCP/UDP/DNS 流量，无需 root 辅助程序或 mihomo TUN 设备。",
+        "tunUnavailable": "TUN 模式与系统代理不能同时开启，请先关闭另一项；TUN 模式还需要签名构建，并在“系统设置 → 通用 → 登录项与扩展 → 网络扩展”中允许网络扩展。"
       },
       "fields": {
         "systemProxy": "系统代理",
-        "tunMode": "虚拟网卡模式"
-      },
-      "messages": {
-        "installedCheckProxy": "服务已安装，内核已通过服务运行。请检查系统代理开关，若刚才的改动未生效请重新操作一次。",
-        "installedCoreNotOnService": "服务已安装，但内核未通过服务运行。请检查内核状态后重试。",
-        "installedProxyRestored": "服务已安装，内核已通过服务运行，刚才的系统代理改动已重新应用。"
+        "tunMode": "TUN 模式"
       }
     },
     "externalController": {
@@ -244,8 +233,6 @@
           "proxyGroupsDisplayMode": "托盘代理组显示模式",
           "showOutboundModesInline": "将出站模式显示在托盘一级菜单",
           "commonTrayIcon": "常规托盘图标",
-          "systemProxyTrayIcon": "系统代理托盘图标",
-          "tunTrayIcon": "TUN 模式托盘图标",
           "enableTrayIcon": "启用托盘图标",
           "enableTraySpeed": "启用托盘速率",
           "pauseRenderTrafficStatsOnBlur": "失去焦点时暂停渲染流量统计"
@@ -281,8 +268,7 @@
       "fields": {
         "mixed": "混合代理端口",
         "socks": "SOCKS 代理端口",
-        "http": "HTTP(S) 代理端口",
-        "redir": "Redir 透明代理端口"
+        "http": "HTTP(S) 代理端口"
       },
       "actions": {
         "random": "随机端口"
@@ -460,34 +446,15 @@
       }
     },
     "sysproxy": {
-      "title": "系统代理设置",
       "fieldsets": {
         "currentStatus": "当前系统代理"
       },
       "fields": {
-        "enableStatus": "开启状态：",
         "serverAddr": "服务地址：",
-        "pacUrl": "PAC 地址：",
-        "proxyHost": "代理主机",
-        "usePacMode": "使用 PAC 模式",
-        "proxyGuard": "系统代理守卫",
-        "guardDuration": "代理守卫间隔",
-        "alwaysUseDefaultBypass": "始终使用默认绕过",
-        "enableBypassCheck": "验证代理绕过格式",
-        "proxyBypass": "代理绕过设置：",
-        "bypass": "当前绕过：",
-        "pacScriptContent": "PAC 脚本内容"
-      },
-      "tooltips": {
-        "proxyGuard": "开启以防止其他软件修改操作系统的代理设置"
+        "proxyBypass": "代理绕过设置："
       },
       "messages": {
-        "durationTooShort": "代理守护间隔时间不得低于 1 秒",
-        "invalidBypass": "无效的代理绕过格式",
         "invalidProxyHost": "代理主机格式无效"
-      },
-      "actions": {
-        "editPac": "编辑 PAC"
       }
     },
     "tailscale": {
@@ -529,7 +496,6 @@
       "routes": "额外的设备或子网 CIDR",
       "acceptRoutes": "允许通过已发布的子网路由访问指定目标",
       "mode": "专网分流需要规则模式。全局和直连模式会跳过这些规则。",
-      "tunHint": "仅处理进入 Mihomo 的流量。若应用或私网地址绕过系统代理，建议开启虚拟网卡模式。若因此安装了服务，请回到这里重新保存并登录。",
       "conflict": "以下网段与本机网络接口重叠。请先检查是否已运行其他 VPN 或 Tailscale 客户端。",
       "override": "仍使用这些路由",
       "starting": "配置已保存，正在启动 Tailscale…",
@@ -539,29 +505,6 @@
       "approval": "正在等待网络管理员批准此设备。",
       "authorized": "已登录，正在等待 Tailscale 完成连接。",
       "unknown": "尚未确认连接。请查看内核日志，或尝试访问专网中的设备。"
-    },
-    "tun": {
-      "title": "虚拟网卡模式",
-      "fields": {
-        "stack": "TUN 模式堆栈",
-        "device": "虚拟网卡名称",
-        "autoRoute": "自动设置全局路由",
-        "routeExcludeAddress": "排除自定义网段",
-        "strictRoute": "严格路由",
-        "autoDetectInterface": "自动选择流量出口接口",
-        "dnsHijack": "DNS 劫持",
-        "dnsMode": "DNS 模式",
-        "mtu": "最大传输单元"
-      },
-      "tooltips": {
-        "dnsHijack": "多个 DNS 服务器请使用 , 分隔",
-        "dnsMode": "在 macOS 上启用 Fake-IP DNS 时，Auto 使用 native；hijack 需 Windows 开启严格路由或 Linux 开启自动重定向"
-      },
-      "messages": {
-        "applied": "设置已应用",
-        "invalidRouteExcludeAddress": "请输入有效的 CIDR 网段",
-        "routeExcludeAddressHint": "仅支持 IPv4/IPv6 CIDR，例如 192.168.0.0/16 或 fd00::/8"
-      }
     },
     "dns": {
       "dialog": {
@@ -692,7 +635,6 @@
         "global": "全局模式",
         "openOrCloseDashboard": "打开/关闭面板",
         "toggleSystemProxy": "打开/关闭系统代理",
-        "toggleTunMode": "打开/关闭 TUN 模式",
         "entryLightweightMode": "进入轻量模式",
         "direct": "直连模式",
         "reactivateProfiles": "重新激活订阅"
@@ -713,23 +655,11 @@
         "modeUpdateFailed": "切换代理模式失败",
         "restartFailed": "重启内核失败",
         "startFailed": "启动内核失败",
-        "serviceCoreStopped": "服务运行的内核意外停止",
         "stopFailed": "停止内核失败"
       },
-      "clashService": {
-        "installFailed": "安装服务失败",
-        "uninstallFailed": "卸载服务失败",
-        "reinstallFailed": "重新安装服务失败",
-        "repairFailed": "修复服务失败",
-        "sidecarFailed": "继续使用 Sidecar 失败",
-        "coreAlreadyRunning": "无法启动内核：已有内核进程正在运行。请退出相关应用或清理残留进程后重试。若仍无法解决，请重启电脑。"
-      },
       "sysproxy": {
-        "privilegeRequired": "无法设置系统代理：macOS 以权限不足为由拒绝了这次修改。请安装 Clash Verge 服务；管理员也可以在系统设置 → 隐私与安全性的高级选项中，关闭访问系统范围设置需要管理员密码的要求。",
         "directFallback": "系统代理设置失败，已回退为直连。",
-        "guardStopped": "系统代理守卫连续多次失败后已停止，系统代理不再被自动维持。",
-        "sidecarWhileServiceReady": "系统代理设置失败：Clash Verge 服务已就绪，但内核仍以 Sidecar 运行。重启内核即可切换到服务模式。",
-        "coreNotReady": "无法开启系统代理：内核尚未运行。请先启动内核（或安装/修复 Clash Verge 服务）后重试。"
+        "coreNotReady": "无法开启系统代理：内核尚未就绪。请稍后重试或检查内核配置。"
       }
     },
     "notifications": {
@@ -742,14 +672,6 @@
         "coreFallback": "Mihomo Alpha 内核不再随应用内置，已切换回 Mihomo 内核。如需继续使用，请在 Clash 内核设置中重新选择并下载。",
         "geoDataUpdated": "已更新 GeoData"
       },
-      "clashService": {
-        "appDataNotOwned": "服务拒绝启动内核：磁盘上应用数据目录的所有者不是当前账户（常见于用户目录位于外置磁盘）。修复服务无法解决此问题，请在终端运行以下命令，然后重启软件：",
-        "installSuccess": "已成功安装服务",
-        "permissionWritableReason": "内核文件或上级文件夹允许普通账户修改，服务为防止内核被替换而拒绝高权限运行。",
-        "permissionRejectedReason": "服务无法确认内核文件及所在目录是否安全，已拒绝高权限运行。",
-        "sidecarFallback": "服务无法启动内核，已降级为 Sidecar 模式运行，服务仍不可用。",
-        "uninstallSuccess": "已成功卸载服务"
-      },
       "updater": {
         "withClashProxySuccess": "使用 Clash 代理更新成功",
         "withClashProxyFailed": "使用 Clash 代理更新失败"
@@ -760,10 +682,6 @@
     "clash": {
       "stopping": "停止内核中...",
       "restarting": "重启内核中..."
-    },
-    "clashService": {
-      "installing": "安装服务中...",
-      "uninstalling": "卸载服务中..."
     }
   },
   "search": {

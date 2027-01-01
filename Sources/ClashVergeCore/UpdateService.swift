@@ -64,14 +64,90 @@ public final class UpdateService: @unchecked Sendable {
             throw AppError("Update check failed: invalid server response.")
         }
         guard (200..<300).contains(http.statusCode) else {
-            let body = String(data: data, encoding: .utf8)?
-                .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            let suffix = body.isEmpty ? "" : ": \(String(body.prefix(200)))"
+            let preview = Self.sanitizeErrorBody(data) ?? ""
+            let retryAfter = Self.retryAfterInterval(from: http)
+            let remaining = Self.headerValue("X-RateLimit-Remaining", in: http)
+            let loweredBody = preview.lowercased()
+            let isRateLimited = http.statusCode == 429
+                || (http.statusCode == 403 && (retryAfter != nil
+                    || remaining?.trimmingCharacters(in: .whitespaces) == "0"
+                    || loweredBody.contains("rate limit")
+                    || loweredBody.contains("rate-limit")
+                    || loweredBody.contains("abuse detection")))
+            if isRateLimited {
+                var message = "Update check failed: GitHub API rate limit exceeded (HTTP \(http.statusCode))."
+                if let retryAfter {
+                    message += " Retry after \(Int(ceil(retryAfter))) seconds."
+                }
+                throw AppError(message)
+            }
+            let suffix = preview.isEmpty ? "" : ": \(preview)"
             throw AppError("Update check failed with HTTP \(http.statusCode)\(suffix)")
         }
 
         guard let info = try Self.parseRelease(data) else { return nil }
         return Self.isVersion(info.version, newerThan: currentVersion) ? info : nil
+    }
+
+    // MARK: Error and rate-limit helpers
+
+    static func sanitizeErrorBody(_ data: Data, limit: Int = 200) -> String? {
+        guard !data.isEmpty, limit > 0 else { return nil }
+        // Bound the amount of untrusted data decoded before truncation.
+        let bound = max(limit * 8, 1024)
+        let text = String(decoding: data.prefix(bound), as: UTF8.self)
+        var cleaned = ""
+        cleaned.reserveCapacity(min(text.count, limit))
+        var pendingSpace = false
+        for scalar in text.unicodeScalars {
+            if scalar.properties.isWhitespace || scalar.value < 0x20 || scalar.value == 0x7F {
+                if !cleaned.isEmpty { pendingSpace = true }
+                continue
+            }
+            if pendingSpace {
+                cleaned.unicodeScalars.append(" ")
+                pendingSpace = false
+            }
+            cleaned.unicodeScalars.append(scalar)
+            if cleaned.count >= limit { break }
+        }
+        let trimmed = cleaned.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        return String(trimmed.prefix(limit))
+    }
+
+    private static func headerValue(_ name: String, in response: HTTPURLResponse) -> String? {
+        if let direct = response.value(forHTTPHeaderField: name) { return direct }
+        for (key, value) in response.allHeaderFields {
+            if let key = key as? String, key.caseInsensitiveCompare(name) == .orderedSame {
+                return (value as? String) ?? String(describing: value)
+            }
+        }
+        return nil
+    }
+
+    static func retryAfterInterval(from response: HTTPURLResponse, now: Date = Date()) -> TimeInterval? {
+        parseRetryAfter(headerValue("Retry-After", in: response), now: now)
+    }
+
+    static func parseRetryAfter(_ raw: String?, now: Date = Date()) -> TimeInterval? {
+        guard let raw = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else { return nil }
+        if let seconds = Int(raw) {
+            return TimeInterval(max(0, seconds))
+        }
+        if let seconds = Double(raw), seconds.isFinite, seconds >= 0 {
+            return seconds
+        }
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.timeZone = TimeZone(secondsFromGMT: 0)
+        for format in ["EEE, dd MMM yyyy HH:mm:ss zzz", "EEEE, dd-MMM-yy HH:mm:ss zzz", "EEE MMM d HH:mm:ss yyyy"] {
+            formatter.dateFormat = format
+            if let date = formatter.date(from: raw) {
+                return max(0, date.timeIntervalSince(now))
+            }
+        }
+        return nil
     }
 
     // MARK: Release parsing
@@ -106,10 +182,12 @@ public final class UpdateService: @unchecked Sendable {
         let notes = dictionary["body"] as? String ?? ""
 
         guard let htmlString = dictionary["html_url"] as? String,
-              let htmlURL = URL(string: htmlString),
-              htmlURL.scheme != nil
+              !htmlString.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         else {
             throw AppError("Release metadata is missing html_url.")
+        }
+        guard let htmlURL = safeHTTPURL(htmlString) else {
+            throw AppError("Release metadata has invalid html_url.")
         }
 
         let publishedAt = parseDate(dictionary["published_at"] as? String)
@@ -128,7 +206,7 @@ public final class UpdateService: @unchecked Sendable {
                     let assetName = asset["name"] as? String ?? ""
                     guard matches(assetName),
                           let urlString = asset["browser_download_url"] as? String,
-                          let url = URL(string: urlString)
+                          let url = safeHTTPURL(urlString)
                     else {
                         continue
                     }
@@ -155,6 +233,16 @@ public final class UpdateService: @unchecked Sendable {
         if let date = iso.date(from: value) { return date }
         iso.formatOptions = [.withInternetDateTime]
         return iso.date(from: value)
+    }
+
+    private static func safeHTTPURL(_ raw: String) -> URL? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let url = URL(string: trimmed),
+              let scheme = url.scheme?.lowercased(),
+              scheme == "http" || scheme == "https",
+              let host = url.host, !host.isEmpty
+        else { return nil }
+        return url
     }
 
     // MARK: Version comparison

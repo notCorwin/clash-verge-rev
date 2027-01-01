@@ -47,42 +47,90 @@ public enum SubscriptionError: Error, LocalizedError, Equatable, Sendable {
 
 // MARK: - Fetcher
 
-private final class InsecureCertificateDelegate: NSObject, URLSessionDelegate, URLSessionTaskDelegate {
-    func urlSession(
-        _ session: URLSession,
-        didReceive challenge: URLAuthenticationChallenge,
-        completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void
-    ) {
-        handle(challenge, completionHandler: completionHandler)
-    }
-
-    func urlSession(
-        _ session: URLSession,
-        task: URLSessionTask,
-        didReceive challenge: URLAuthenticationChallenge,
-        completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void
-    ) {
-        handle(challenge, completionHandler: completionHandler)
-    }
-
-    private func handle(
-        _ challenge: URLAuthenticationChallenge,
-        completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void
-    ) {
-        if challenge.protectionSpace.authenticationMethod == NSURLAuthenticationMethodServerTrust,
-           let trust = challenge.protectionSpace.serverTrust {
-            completionHandler(.useCredential, URLCredential(trust: trust))
-        } else {
-            completionHandler(.performDefaultHandling, nil)
-        }
-    }
-}
-
 public final class SubscriptionFetcher: @unchecked Sendable {
+    enum ProxyMode: Equatable {
+        case direct
+        case system
+        case local(host: String, port: Int)
+    }
+
+    static let maxResponseBytes = 32 * 1024 * 1024
+    static let maxRedirects = 5
+    static let redirectStatusCodes: Set<Int> = [301, 302, 303, 307, 308]
+
     private let injectedSession: URLSession?
+    private let responseLimit: Int
 
     public init(session: URLSession? = nil) {
         self.injectedSession = session
+        self.responseLimit = Self.maxResponseBytes
+    }
+
+    init(session: URLSession?, responseLimit: Int) {
+        self.injectedSession = session
+        self.responseLimit = max(1, responseLimit)
+    }
+
+    /// Resolves how subscription requests should leave the app:
+    /// an explicit local proxy wins, otherwise `selfProxy` uses the local mixed port,
+    /// `withProxy` uses the system proxy configuration, and the default is direct.
+    static func resolveProxyMode(
+        option: ProfileOption?,
+        localProxy: (host: String, port: Int)?,
+        mixedPort: Int = ClashDefaults.mixedPort
+    ) -> ProxyMode {
+        if let localProxy, !localProxy.host.isEmpty, (1...65535).contains(localProxy.port) {
+            return .local(host: localProxy.host, port: localProxy.port)
+        }
+        if option?.selfProxy == true {
+            return .local(host: "127.0.0.1", port: (1...65535).contains(mixedPort) ? mixedPort : ClashDefaults.mixedPort)
+        }
+        if option?.withProxy == true {
+            return .system
+        }
+        return .direct
+    }
+
+    static func makeConfiguration(proxyMode: ProxyMode, timeoutInterval: TimeInterval) -> URLSessionConfiguration {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.timeoutIntervalForRequest = timeoutInterval
+        configuration.timeoutIntervalForResource = timeoutInterval
+        configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
+        configuration.httpShouldSetCookies = false
+        configuration.httpCookieAcceptPolicy = .never
+        configuration.waitsForConnectivity = false
+        switch proxyMode {
+        case .direct:
+            configuration.connectionProxyDictionary = [:]
+        case .system:
+            // nil keeps the platform's default/system proxy behaviour.
+            configuration.connectionProxyDictionary = nil
+        case .local(let host, let port):
+            configuration.connectionProxyDictionary = [
+                "HTTPEnable": 1,
+                "HTTPProxy": host,
+                "HTTPPort": NSNumber(value: port),
+                "HTTPSEnable": 1,
+                "HTTPSProxy": host,
+                "HTTPSPort": NSNumber(value: port),
+            ]
+        }
+        return configuration
+    }
+
+    public func fetch(
+        profile: ProfileItem,
+        localProxy: (host: String, port: Int)? = nil,
+        mixedPort: Int? = nil
+    ) async throws -> SubscriptionResult {
+        guard profile.type == .remote, let url = profile.url, !url.isEmpty else {
+            throw SubscriptionError.invalidURL
+        }
+        var effectiveLocalProxy = localProxy
+        if effectiveLocalProxy == nil, profile.option?.selfProxy == true {
+            effectiveLocalProxy = ("127.0.0.1", mixedPort ?? ClashDefaults.mixedPort)
+        }
+        return try await fetch(urlString: url, option: profile.option, localProxy: effectiveLocalProxy)
     }
 
     public func fetch(
@@ -112,39 +160,18 @@ public final class SubscriptionFetcher: @unchecked Sendable {
         request.setValue(userAgent, forHTTPHeaderField: "User-Agent")
         request.setValue("*/*", forHTTPHeaderField: "Accept")
 
-        let acceptInvalidCerts = option?.acceptInvalidCerts == true
+        // Remote content is fetched with the system's normal TLS validation.
+        // `acceptInvalidCerts` is intentionally not honoured here (no custom trust delegate).
+        let proxyMode = Self.resolveProxyMode(option: option, localProxy: localProxy)
         let session: URLSession
         let ownsSession: Bool
-        var retainedDelegate: InsecureCertificateDelegate?
 
-        if let injected = injectedSession, !acceptInvalidCerts, localProxy == nil {
+        if let injected = injectedSession, !proxyMode.isLocal {
             session = injected
             ownsSession = false
         } else {
-            let configuration = URLSessionConfiguration.ephemeral
-            configuration.timeoutIntervalForRequest = timeoutInterval
-            configuration.timeoutIntervalForResource = timeoutInterval
-            configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
-            configuration.httpShouldSetCookies = false
-            configuration.httpCookieAcceptPolicy = .never
-            configuration.waitsForConnectivity = false
-            if let proxy = localProxy {
-                configuration.connectionProxyDictionary = [
-                    "HTTPEnable": 1,
-                    "HTTPProxy": proxy.host,
-                    "HTTPPort": NSNumber(value: proxy.port),
-                    "HTTPSEnable": 1,
-                    "HTTPSProxy": proxy.host,
-                    "HTTPSPort": NSNumber(value: proxy.port),
-                ]
-            }
-            if acceptInvalidCerts {
-                let delegate = InsecureCertificateDelegate()
-                retainedDelegate = delegate
-                session = URLSession(configuration: configuration, delegate: delegate, delegateQueue: nil)
-            } else {
-                session = URLSession(configuration: configuration)
-            }
+            let configuration = Self.makeConfiguration(proxyMode: proxyMode, timeoutInterval: timeoutInterval)
+            session = URLSession(configuration: configuration)
             ownsSession = true
         }
 
@@ -152,18 +179,67 @@ public final class SubscriptionFetcher: @unchecked Sendable {
             if ownsSession {
                 session.finishTasksAndInvalidate()
             }
-            _ = retainedDelegate
         }
 
-        let data: Data
-        let response: URLResponse
-        do {
-            (data, response) = try await session.data(for: request)
-        } catch {
-            throw SubscriptionError.network(error.localizedDescription)
+        guard let initialScheme = url.scheme?.lowercased(), initialScheme == "http" || initialScheme == "https" else {
+            throw SubscriptionError.invalidURL
         }
 
-        guard let http = response as? HTTPURLResponse else {
+        var currentURL = url
+        var currentRequest = request
+        var redirects = 0
+        var finalData = Data()
+        var finalResponse: HTTPURLResponse?
+        while true {
+            let delegate = SubscriptionResponseDelegate(maxBytes: responseLimit)
+            let result: (Data, URLResponse)
+            do {
+                result = try await session.data(for: currentRequest, delegate: delegate)
+            } catch {
+                if delegate.exceeded {
+                    throw SubscriptionError.network("Subscription response exceeded the maximum size.")
+                }
+                throw SubscriptionError.network(Self.safeNetworkMessage(error))
+            }
+            guard let http = result.1 as? HTTPURLResponse else {
+                throw SubscriptionError.network("Unexpected response type")
+            }
+            if let rawLength = http.value(forHTTPHeaderField: "Content-Length")?
+                .trimmingCharacters(in: .whitespacesAndNewlines),
+               let declaredLength = Int64(rawLength),
+               declaredLength > Int64(responseLimit) {
+                throw SubscriptionError.network("Subscription response exceeded the maximum size.")
+            }
+            if delegate.exceeded || result.0.count > responseLimit {
+                throw SubscriptionError.network("Subscription response exceeded the maximum size.")
+            }
+            if Self.redirectStatusCodes.contains(http.statusCode) {
+                guard let location = http.value(forHTTPHeaderField: "Location")?
+                    .trimmingCharacters(in: .whitespacesAndNewlines),
+                      !location.isEmpty else {
+                    throw SubscriptionError.network("Redirect response is missing a Location header.")
+                }
+                guard redirects < Self.maxRedirects else {
+                    throw SubscriptionError.network("Too many redirects.")
+                }
+                guard let nextURL = Self.resolveRedirect(
+                    from: currentURL,
+                    location: location,
+                    initialScheme: initialScheme
+                ) else {
+                    throw SubscriptionError.network("Refusing to follow an insecure or invalid redirect.")
+                }
+                redirects += 1
+                currentURL = nextURL
+                currentRequest.url = nextURL
+                continue
+            }
+            finalData = result.0
+            finalResponse = http
+            break
+        }
+
+        guard let http = finalResponse else {
             throw SubscriptionError.network("Unexpected response type")
         }
         guard (200..<300).contains(http.statusCode) else {
@@ -176,7 +252,134 @@ public final class SubscriptionFetcher: @unchecked Sendable {
             let text = (value as? String) ?? String(describing: value)
             headers[name] = text
         }
-        return try SubscriptionDecoder.decode(data: data, headers: headers, url: url)
+        return try SubscriptionDecoder.decode(data: finalData, headers: headers, url: url)
+    }
+
+    private static func resolveRedirect(from currentURL: URL, location: String, initialScheme: String) -> URL? {
+        let trimmed = location.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty,
+              let resolved = URL(string: trimmed, relativeTo: currentURL)?.absoluteURL,
+              let components = URLComponents(url: resolved, resolvingAgainstBaseURL: false),
+              let scheme = components.scheme?.lowercased(),
+              scheme == "http" || scheme == "https",
+              let host = components.host, !host.isEmpty,
+              components.user == nil,
+              components.password == nil
+        else { return nil }
+        let currentScheme = currentURL.scheme?.lowercased() ?? ""
+        if currentScheme == "https" && scheme != "https" { return nil }
+        if initialScheme == "https" && scheme != "https" { return nil }
+        return resolved
+    }
+
+    /// Produces a fixed, single-line message that never echoes the subscription URL
+    /// (which may contain tokens or credentials).
+    private static func safeNetworkMessage(_ error: Error) -> String {
+        if let urlError = error as? URLError {
+            switch urlError.code {
+            case .timedOut:
+                return "The request timed out."
+            case .notConnectedToInternet:
+                return "The Internet connection appears to be offline."
+            case .cannotFindHost, .dnsLookupFailed:
+                return "The server could not be found."
+            case .cannotConnectToHost:
+                return "Could not connect to the server."
+            case .networkConnectionLost:
+                return "The network connection was lost."
+            case .cancelled:
+                return "The request was cancelled."
+            case .secureConnectionFailed, .serverCertificateHasBadDate, .serverCertificateNotYetValid,
+                 .serverCertificateUntrusted, .serverCertificateHasUnknownRoot, .clientCertificateRejected,
+                 .clientCertificateRequired:
+                return "Secure connection failed."
+            default:
+                return "Network request failed (\(urlError.code.rawValue))."
+            }
+        }
+        return "Network request failed."
+    }
+}
+
+private extension SubscriptionFetcher.ProxyMode {
+    var isLocal: Bool {
+        if case .local = self { return true }
+        return false
+    }
+}
+
+private final class SubscriptionResponseDelegate: NSObject, URLSessionDataDelegate, @unchecked Sendable {
+    private let maxBytes: Int
+    private let lock = NSLock()
+    private var exceededFlag = false
+    private var receivedBytes = 0
+
+    init(maxBytes: Int) {
+        self.maxBytes = max(0, maxBytes)
+    }
+
+    var exceeded: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return exceededFlag
+    }
+
+    private func markExceeded() {
+        lock.lock()
+        exceededFlag = true
+        lock.unlock()
+    }
+
+    private static func declaredContentLength(of response: HTTPURLResponse) -> Int64? {
+        guard let raw = response.value(forHTTPHeaderField: "Content-Length")?
+            .trimmingCharacters(in: .whitespacesAndNewlines),
+              !raw.isEmpty,
+              let value = Int64(raw),
+              value >= 0 else { return nil }
+        return value
+    }
+
+    func urlSession(
+        _ session: URLSession,
+        task: URLSessionTask,
+        willPerformHTTPRedirection response: HTTPURLResponse,
+        newRequest request: URLRequest,
+        completionHandler: @escaping (URLRequest?) -> Void
+    ) {
+        completionHandler(nil)
+    }
+
+    func urlSession(
+        _ session: URLSession,
+        dataTask: URLSessionDataTask,
+        didReceive response: URLResponse,
+        completionHandler: @escaping (URLSession.ResponseDisposition) -> Void
+    ) {
+        if let http = response as? HTTPURLResponse {
+            if let declared = Self.declaredContentLength(of: http), declared > Int64(maxBytes) {
+                markExceeded()
+                completionHandler(.cancel)
+                return
+            }
+            if http.expectedContentLength > Int64(maxBytes) {
+                markExceeded()
+                completionHandler(.cancel)
+                return
+            }
+        }
+        completionHandler(.allow)
+    }
+
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+        lock.lock()
+        if data.count > maxBytes || receivedBytes > maxBytes - data.count {
+            exceededFlag = true
+            lock.unlock()
+            dataTask.cancel()
+            return
+        }
+        receivedBytes += data.count
+        lock.unlock()
     }
 }
 
@@ -215,7 +418,7 @@ public enum SubscriptionDecoder {
         let metadata = parseMetadata(headers: headers, url: url)
         let body: String
 
-        if looksLikeClashYAML(trimmed) {
+        if try isValidClashYAML(trimmed) {
             body = text
         } else if isProxyURIListCandidate(trimmed) {
             body = try convertProxyURIs(trimmed)
@@ -226,7 +429,7 @@ public enum SubscriptionDecoder {
             let decoded = stripBOM(decodedRaw)
             let decodedTrimmed = decoded.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !decodedTrimmed.isEmpty else { throw SubscriptionError.empty }
-            if looksLikeClashYAML(decodedTrimmed) {
+            if try isValidClashYAML(decodedTrimmed) {
                 body = decoded
             } else if isProxyURIListCandidate(decodedTrimmed) {
                 body = try convertProxyURIs(decodedTrimmed)
@@ -464,28 +667,57 @@ private extension SubscriptionDecoder {
 // MARK: - Body detection
 
 private extension SubscriptionDecoder {
-    static func looksLikeClashYAML(_ text: String) -> Bool {
+    static func isValidClashYAML(_ text: String) throws -> Bool {
         let lines = text.split(whereSeparator: { $0 == "\n" })
         let firstSignificant = lines
             .map { $0.trimmingCharacters(in: .whitespaces) }
             .first { !$0.isEmpty && !$0.hasPrefix("#") }
+        let wanted = ["proxies", "proxy-providers", "proxy-groups", "rules", "rule-providers"]
+        let wantedSet = Set(wanted)
+        var candidate = false
         if let first = firstSignificant, first.hasPrefix("{") {
-            if let parsed = try? YAMLValue.parse(text), let map = parsed.objectValue {
-                let keys = Set(map.keys.map { $0.lowercased() })
-                if !keys.isDisjoint(with: ["proxies", "proxy-providers", "proxy-groups", "rules", "rule-providers"]) {
-                    return true
+            candidate = true
+        } else {
+            for rawLine in lines {
+                let line = rawLine.trimmingCharacters(in: .whitespaces).lowercased()
+                if wanted.contains(where: { line.hasPrefix($0 + ":") }) {
+                    candidate = true
+                    break
                 }
             }
-            return false
         }
-        let wanted = ["proxies:", "proxy-providers:", "proxy-groups:", "rules:", "rule-providers:"]
-        for rawLine in lines {
-            let line = rawLine.trimmingCharacters(in: .whitespaces).lowercased()
-            for prefix in wanted where line.hasPrefix(prefix) {
-                return true
+        guard candidate else { return false }
+        let parsed: YAMLValue
+        do {
+            parsed = try YAMLValue.parse(text)
+        } catch {
+            throw SubscriptionError.unsupportedContent
+        }
+        guard let map = parsed.objectValue else {
+            throw SubscriptionError.unsupportedContent
+        }
+        var lowered: [String: YAMLValue] = [:]
+        for (key, value) in map {
+            lowered[key.lowercased()] = value
+        }
+        let presentKeys = Set(lowered.keys).intersection(wantedSet)
+        guard !presentKeys.isEmpty else {
+            if firstSignificant?.hasPrefix("{") == true {
+                return false
+            }
+            throw SubscriptionError.unsupportedContent
+        }
+        for key in ["proxies", "proxy-groups", "rules", "sub-rules"] {
+            if let value = lowered[key], value.arrayValue == nil {
+                throw SubscriptionError.unsupportedContent
             }
         }
-        return false
+        for key in ["proxy-providers", "rule-providers"] {
+            if let value = lowered[key], value.objectValue == nil {
+                throw SubscriptionError.unsupportedContent
+            }
+        }
+        return true
     }
 
     static func schemeOf(_ line: String) -> String? {
@@ -496,7 +728,7 @@ private extension SubscriptionDecoder {
     }
 
     static let supportedSchemes: Set<String> = [
-        "ss", "ssr", "vmess", "vless", "trojan", "hysteria2", "hy2", "tuic",
+        "ss", "ssr", "vmess", "vless", "trojan", "hysteria2", "hy2", "hysteria", "hy", "anytls", "tuic",
         "socks", "socks5", "socks5h", "http", "https", "wireguard", "wg",
     ]
 
@@ -609,7 +841,7 @@ private extension SubscriptionDecoder {
         while s.hasSuffix("/") { s.removeLast() }
         if s.hasPrefix("[") {
             guard let close = s.firstIndex(of: "]") else { return nil }
-            let host = String(s[s.index(after: s.startIndex)..<close])
+            let host = percentDecode(String(s[s.index(after: s.startIndex)..<close]))
             let rest = s[s.index(after: close)...]
             guard rest.hasPrefix(":"), let port = Int(rest.dropFirst()), (1...65535).contains(port), !host.isEmpty else {
                 return nil
@@ -622,6 +854,83 @@ private extension SubscriptionDecoder {
         guard !host.isEmpty, !host.contains("/"), !host.contains(" "),
               let port = Int(portText), (1...65535).contains(port) else { return nil }
         return (percentDecode(host), port)
+    }
+
+    /// Parses `host[:port[,port...]|host[:start-end]]` for Hysteria-family share links.
+    /// Returns the first port as the primary node port and the original port expression
+    /// as `ports` when a port hopping list/range was supplied.
+    static func parseHostPortList(_ raw: String, defaultPort: Int? = nil) -> (host: String, port: Int, ports: String?)? {
+        var s = raw.trimmingCharacters(in: .whitespaces)
+        while s.hasSuffix("/") { s.removeLast() }
+        guard !s.isEmpty else { return nil }
+
+        var hostPart: String
+        var portPart: String?
+        if s.hasPrefix("[") {
+            guard let close = s.firstIndex(of: "]") else { return nil }
+            hostPart = String(s[s.index(after: s.startIndex)..<close])
+            let rest = s[s.index(after: close)...]
+            if rest.isEmpty {
+                portPart = nil
+            } else if rest.hasPrefix(":") {
+                portPart = String(rest.dropFirst())
+            } else {
+                return nil
+            }
+        } else if let colon = s.lastIndex(of: ":") {
+            let before = String(s[..<colon])
+            let after = String(s[s.index(after: colon)...])
+            if before.contains(":") {
+                // Unbracketed IPv6 literal; only valid when a default port is allowed.
+                guard defaultPort != nil else { return nil }
+                hostPart = s
+                portPart = nil
+            } else {
+                hostPart = before
+                portPart = after
+            }
+        } else {
+            hostPart = s
+            portPart = nil
+        }
+
+        hostPart = percentDecode(hostPart.trimmingCharacters(in: .whitespaces))
+        guard !hostPart.isEmpty, !hostPart.contains("/"), !hostPart.contains(" ") else { return nil }
+
+        if let portPart {
+            let entries = portPart.split(separator: ",", omittingEmptySubsequences: false)
+                .map { $0.trimmingCharacters(in: .whitespaces) }
+            guard !entries.isEmpty else { return nil }
+            func parseEntry(_ entry: String) -> Int? {
+                if let dash = entry.firstIndex(of: "-") {
+                    let lower = String(entry[..<dash])
+                    let upper = String(entry[entry.index(after: dash)...])
+                    guard let start = Int(lower), let end = Int(upper),
+                          (1...65535).contains(start), (1...65535).contains(end),
+                          start <= end else { return nil }
+                    return start
+                }
+                guard let value = Int(entry), (1...65535).contains(value) else { return nil }
+                return value
+            }
+            guard let first = parseEntry(entries[0]) else { return nil }
+            for entry in entries.dropFirst() {
+                guard parseEntry(entry) != nil else { return nil }
+            }
+            let isList = entries.count > 1 || entries[0].contains("-")
+            let ports = isList ? entries.joined(separator: ",") : nil
+            return (hostPart, first, ports)
+        }
+
+        guard let defaultPort, (1...65535).contains(defaultPort) else { return nil }
+        return (hostPart, defaultPort, nil)
+    }
+
+    static func boolOrPresence(_ query: [String: String], _ key: String) -> Bool? {
+        guard let raw = query[key] else { return nil }
+        let trimmed = raw.trimmingCharacters(in: .whitespaces).lowercased()
+        if trimmed.isEmpty { return true }
+        return trimmed == "true" || trimmed == "1"
     }
 
     static func splitUserInfo(_ body: String) -> (userInfo: String?, hostPort: String) {
@@ -677,6 +986,10 @@ private extension SubscriptionDecoder {
             return parseTrojan(uri)
         case "hysteria2", "hy2":
             return parseHysteria2(uri)
+        case "hysteria", "hy":
+            return parseHysteria(uri)
+        case "anytls":
+            return parseAnyTLS(uri)
         case "tuic":
             return parseTUIC(uri)
         case "socks", "socks5", "socks5h":
@@ -1042,7 +1355,7 @@ private extension SubscriptionDecoder {
         } else {
             password = nonEmpty(query["auth"] ?? query["password"]) ?? ""
         }
-        guard let hostPort = parseHostPort(hostPortRaw) else { return nil }
+        guard let hostPort = parseHostPortList(hostPortRaw, defaultPort: 443), !password.isEmpty else { return nil }
         let name = makeName(fragment: uri.fragment, query: query, fallback: "\(hostPort.host):\(hostPort.port)")
         var map: [String: YAMLValue] = [
             "name": .string(name),
@@ -1051,6 +1364,9 @@ private extension SubscriptionDecoder {
             "port": .int(hostPort.port),
             "password": .string(password),
         ]
+        if let ports = nonEmpty(query["mport"]) ?? hostPort.ports {
+            map["ports"] = .string(ports)
+        }
         map["sni"] = .string(nonEmpty(query["sni"] ?? query["peer"]) ?? hostPort.host)
         if queryBool(query, ["insecure", "allowinsecure", "allow_insecure", "skip-cert-verify"]) == true {
             map["skip-cert-verify"] = .bool(true)
@@ -1064,6 +1380,107 @@ private extension SubscriptionDecoder {
         if let alpn = nonEmpty(query["alpn"]) {
             let values = alpnValues(alpn)
             if !values.isEmpty { map["alpn"] = .array(values) }
+        }
+        if let fastOpen = boolOrPresence(query, "fastopen") ?? boolOrPresence(query, "fast-open") {
+            map["tfo"] = .bool(fastOpen)
+        }
+        if let fingerprint = nonEmpty(query["pinsha256"] ?? query["fingerprint"]) {
+            map["fingerprint"] = .string(fingerprint)
+        }
+        return ParsedProxy(fields: map, name: name, server: hostPort.host, port: hostPort.port)
+    }
+
+    static func parseHysteria(_ uri: RawProxyURI) -> ParsedProxy? {
+        let query = uri.query
+        var hostPortRaw = uri.body
+        if let at = uri.body.lastIndex(of: "@") {
+            hostPortRaw = String(uri.body[uri.body.index(after: at)...])
+        }
+        guard let hostPort = parseHostPortList(hostPortRaw, defaultPort: 443) else { return nil }
+        let name = makeName(fragment: uri.fragment, query: query, fallback: "\(hostPort.host):\(hostPort.port)")
+        var map: [String: YAMLValue] = [
+            "name": .string(name),
+            "type": .string("hysteria"),
+            "server": .string(hostPort.host),
+            "port": .int(hostPort.port),
+        ]
+        if let auth = nonEmpty(query["auth"]) { map["auth-str"] = .string(auth) }
+        if let ports = nonEmpty(query["mport"]) ?? hostPort.ports { map["ports"] = .string(ports) }
+        if let sni = nonEmpty(query["sni"] ?? query["peer"]) { map["sni"] = .string(sni) }
+        if let alpn = nonEmpty(query["alpn"]) {
+            let values = alpnValues(alpn)
+            if !values.isEmpty { map["alpn"] = .array(values) }
+        }
+        if let insecure = boolOrPresence(query, "insecure") {
+            map["skip-cert-verify"] = .bool(insecure)
+        }
+        if let obfs = nonEmpty(query["obfsparam"] ?? query["obfs-param"] ?? query["obfs"]) {
+            map["obfs"] = .string(obfs)
+        }
+        if let up = nonEmpty(query["upmbps"] ?? query["up"]) { map["up"] = .string(up) }
+        if let down = nonEmpty(query["downmbps"] ?? query["down"]) { map["down"] = .string(down) }
+        if let fastOpen = boolOrPresence(query, "fast-open") ?? boolOrPresence(query, "fastopen") {
+            map["fast-open"] = .bool(fastOpen)
+        }
+        if let value = nonEmpty(query["recv-window-conn"]), let intValue = Int(value) {
+            map["recv-window-conn"] = .int(intValue)
+        }
+        if let value = nonEmpty(query["recv-window"]), let intValue = Int(value) {
+            map["recv-window"] = .int(intValue)
+        }
+        if let ca = nonEmpty(query["ca"]) { map["ca"] = .string(ca) }
+        if let caStr = nonEmpty(query["ca-str"]) { map["ca-str"] = .string(caStr) }
+        if let disable = boolOrPresence(query, "disable-mtu-discovery") {
+            map["disable-mtu-discovery"] = .bool(disable)
+        }
+        if let fingerprint = nonEmpty(query["fingerprint"]) { map["fingerprint"] = .string(fingerprint) }
+        map["protocol"] = .string(nonEmpty(query["protocol"]) ?? "udp")
+        return ParsedProxy(fields: map, name: name, server: hostPort.host, port: hostPort.port)
+    }
+
+    static func parseAnyTLS(_ uri: RawProxyURI) -> ParsedProxy? {
+        let query = uri.query
+        let (userInfoRaw, hostPortRaw) = splitUserInfo(uri.body)
+        guard let hostPort = parseHostPortList(hostPortRaw, defaultPort: 443) else { return nil }
+        let name = makeName(fragment: uri.fragment, query: query, fallback: "\(hostPort.host):\(hostPort.port)")
+        var map: [String: YAMLValue] = [
+            "name": .string(name),
+            "type": .string("anytls"),
+            "server": .string(hostPort.host),
+            "port": .int(hostPort.port),
+        ]
+        if let userInfoRaw = nonEmpty(userInfoRaw) {
+            let auth = percentDecode(userInfoRaw)
+            if let colon = auth.firstIndex(of: ":") {
+                let password = String(auth[auth.index(after: colon)...])
+                if !password.isEmpty { map["password"] = .string(password) }
+            } else if !auth.isEmpty {
+                map["password"] = .string(auth)
+            }
+        }
+        if let sni = nonEmpty(query["sni"]) { map["sni"] = .string(sni) }
+        if let alpn = nonEmpty(query["alpn"]) {
+            let values = alpnValues(alpn)
+            if !values.isEmpty { map["alpn"] = .array(values) }
+        }
+        if let fingerprint = nonEmpty(query["fingerprint"] ?? query["hpkp"]) {
+            map["fingerprint"] = .string(fingerprint)
+        }
+        if let clientFingerprint = nonEmpty(query["client-fingerprint"] ?? query["fp"]) {
+            map["client-fingerprint"] = .string(clientFingerprint)
+        }
+        if let skip = boolOrPresence(query, "skip-cert-verify") ?? boolOrPresence(query, "insecure") {
+            map["skip-cert-verify"] = .bool(skip)
+        }
+        map["udp"] = .bool(boolOrPresence(query, "udp") ?? true)
+        if let value = nonEmpty(query["idle-session-check-interval"]), let intValue = Int(value) {
+            map["idle-session-check-interval"] = .int(intValue)
+        }
+        if let value = nonEmpty(query["idle-session-timeout"]), let intValue = Int(value) {
+            map["idle-session-timeout"] = .int(intValue)
+        }
+        if let value = nonEmpty(query["min-idle-session"]), let intValue = Int(value) {
+            map["min-idle-session"] = .int(intValue)
         }
         return ParsedProxy(fields: map, name: name, server: hostPort.host, port: hostPort.port)
     }
