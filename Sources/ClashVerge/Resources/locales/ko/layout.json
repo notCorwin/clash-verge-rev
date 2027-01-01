@@ -1,0 +1,30 @@
+{
+  "components": {
+    "navigation": {
+      "tabs": {
+        "home": "홈",
+        "proxies": "프록시",
+        "profiles": "프로필",
+        "connections": "연결",
+        "rules": "규칙",
+        "logs": "로그",
+        "unlock": "테스트",
+        "settings": "설정"
+      },
+      "menu": {
+        "reorderMode": "메뉴 재정렬 모드",
+        "restoreDefaultOrder": "기본 순서로 되돌리기",
+        "unlock": "메뉴 순서 잠금 해제",
+        "lock": "메뉴 순서 잠금",
+        "collapseNavBar": "내비게이션 바 접기",
+        "expandNavBar": "내비게이션 바 펼치기"
+      }
+    }
+  },
+  "feedback": {
+    "errors": {
+      "restartCoreStopFailed": "코어를 안전하게 중지할 수 없어 재시작이 취소되었습니다",
+      "quitCoreStopFailed": "코어를 안전하게 중지할 수 없어 종료가 취소되었습니다"
+    }
+  }
+}

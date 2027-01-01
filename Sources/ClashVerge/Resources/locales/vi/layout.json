@@ -1,0 +1,30 @@
+{
+  "components": {
+    "navigation": {
+      "tabs": {
+        "home": "Trang chủ",
+        "proxies": "Proxy",
+        "profiles": "Cấu hình",
+        "connections": "Kết nối",
+        "rules": "Quy tắc",
+        "logs": "Nhật ký",
+        "unlock": "Kiểm tra",
+        "settings": "Cài đặt"
+      },
+      "menu": {
+        "reorderMode": "Chế độ sắp xếp menu",
+        "restoreDefaultOrder": "Khôi phục thứ tự mặc định",
+        "unlock": "Mở khoá thứ tự menu",
+        "lock": "Khoá thứ tự menu",
+        "collapseNavBar": "Thu gọn thanh điều hướng",
+        "expandNavBar": "Mở rộng thanh điều hướng"
+      }
+    }
+  },
+  "feedback": {
+    "errors": {
+      "restartCoreStopFailed": "Không thể dừng core một cách an toàn nên đã huỷ việc khởi động lại",
+      "quitCoreStopFailed": "Không thể dừng core một cách an toàn nên đã huỷ việc thoát"
+    }
+  }
+}

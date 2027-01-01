@@ -1,0 +1,93 @@
+{
+  "page": {
+    "actions": {
+      "testAll": "Test All"
+    },
+    "title": "Test"
+  },
+  "components": {
+    "item": {
+      "actions": {
+        "test": "Test"
+      }
+    }
+  },
+  "modals": {
+    "test": {
+      "title": {
+        "create": "Create Test",
+        "edit": "Edit Test"
+      },
+      "fields": {
+        "url": "Test URL"
+      },
+      "errors": {
+        "nameRequired": "Enter a name",
+        "urlRequired": "Enter a test URL",
+        "invalidSvg": "The icon is not valid SVG",
+        "uidMissing": "The test item identifier is missing",
+        "saveFailed": "Failed to save test item"
+      }
+    }
+  },
+  "statuses": {
+    "test": {
+      "pending": "Pending",
+      "yes": "Yes",
+      "no": "No",
+      "failed": "Failed",
+      "risky": "Risky",
+      "completed": "Completed",
+      "disallowedIsp": "Disallowed ISP",
+      "originalsOnly": "Originals Only",
+      "noDisney": "No (IP Banned By Disney+)",
+      "unsupportedRegion": "Unsupported Country/Region",
+      "failedNetwork": "Failed (Network Connection)"
+    }
+  },
+  "details": {
+    "available": "Available",
+    "availableViaFastCom": "Available via Fast.com",
+    "availableFromMainPage": "Available (from main page)",
+    "availableRegionUnknown": "Available (region unknown)",
+    "availableMainlandChina": "Available in mainland China",
+    "availableHongKongMacauTaiwan": "Available in Hong Kong/Macau/Taiwan",
+    "notAvailableInRegion": "Not available in your region",
+    "disneyUnavailable": "Disney+ is unavailable here",
+    "unsupportedCountryRegion": "Unsupported country/region",
+    "notYetSupportedInRegion": "Not yet supported in this region",
+    "youtubePremiumAvailable": "YouTube Premium available",
+    "inconclusiveYouTubeResponse": "Inconclusive YouTube response",
+    "originalsOnly": "Only Netflix originals are available",
+    "ipBannedNetflix": "IP banned by Netflix (Fast.com)",
+    "ipBannedDisney": "IP banned by Disney+",
+    "regionBlocked": "Region blocked",
+    "regionRestricted": "Region restricted",
+    "regionRestrictedCode": "Region restricted (code -10403)",
+    "blockedAntiBot": "Blocked by anti-bot verification",
+    "invalidUrl": "Invalid URL",
+    "unreachableNetflix": "Unable to reach Netflix",
+    "unreachableTikTok": "Unable to reach TikTok",
+    "unableToDetermineRegion": "Unable to determine region from trace",
+    "unableToBuildDisneyRequest": "Unable to build Disney+ request",
+    "unableToObtainDisneyDevice": "Unable to obtain Disney+ device assertion",
+    "unableToObtainDisneyToken": "Unable to obtain Disney+ token",
+    "unableToBuildDisneyGraphQL": "Unable to build Disney+ GraphQL request",
+    "unableToObtainBahamutDevice": "Unable to obtain Bahamut device id",
+    "unexpectedTikTokResponse": "Unexpected TikTok response",
+    "unknownProvider": "Unknown provider: {{name}}"
+  },
+  "unlock": {
+    "page": {
+      "actions": {
+        "testing": "Testing..."
+      },
+      "empty": "No unlock test items",
+      "messages": {
+        "detectionFailedWithName": "Detection failed for {{name}}",
+        "detectionTimeout": "Detection timeout or failed"
+      },
+      "title": "Unlock Test"
+    }
+  }
+}

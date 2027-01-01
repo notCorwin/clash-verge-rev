@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <!-- Apple Development and App Store (Apple Distribution) signing use the
+       non-suffixed value; the *-systemextension value is Developer ID only. -->
+  <key>com.apple.developer.networking.networkextension</key>
+  <array>
+    <string>app-proxy-provider</string>
+  </array>
+  <!-- Network Extension providers must run in the App Sandbox. The provider opens
+       TCP/UDP connections to mihomo and to bypassed destinations, and UDP sockets
+       also need the server entitlement to receive replies. -->
+  <key>com.apple.security.app-sandbox</key>
+  <true/>
+  <key>com.apple.security.network.client</key>
+  <true/>
+  <key>com.apple.security.network.server</key>
+  <true/>
+</dict>
+</plist>

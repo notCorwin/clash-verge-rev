@@ -1,0 +1,30 @@
+{
+  "components": {
+    "navigation": {
+      "tabs": {
+        "home": "Home",
+        "proxies": "Прокси",
+        "profiles": "Профильләр",
+        "connections": "Тоташулар",
+        "rules": "Кагыйдәләр",
+        "logs": "Логлар",
+        "unlock": "Test",
+        "settings": "Көйләүләр"
+      },
+      "menu": {
+        "reorderMode": "Menu reorder mode",
+        "restoreDefaultOrder": "Restore default order",
+        "unlock": "Unlock menu order",
+        "lock": "Lock menu order",
+        "collapseNavBar": "Collapse navigation bar",
+        "expandNavBar": "Expand navigation bar"
+      }
+    }
+  },
+  "feedback": {
+    "errors": {
+      "restartCoreStopFailed": "Ядрону иминлек белән туктатып булмады, шуңа күрә яңадан башлау кире кагылды",
+      "quitCoreStopFailed": "Ядрону иминлек белән туктатып булмады, шуңа күрә чыгу кире кагылды"
+    }
+  }
+}

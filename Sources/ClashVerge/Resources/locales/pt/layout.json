@@ -1,0 +1,30 @@
+{
+  "components": {
+    "navigation": {
+      "tabs": {
+        "home": "Início",
+        "proxies": "Proxies",
+        "profiles": "Perfis",
+        "connections": "Conexões",
+        "rules": "Regras",
+        "logs": "Logs",
+        "unlock": "Teste",
+        "settings": "Ajustes"
+      },
+      "menu": {
+        "reorderMode": "Modo de reordenação do menu",
+        "restoreDefaultOrder": "Restaurar ordem padrão",
+        "unlock": "Desbloquear ordem do menu",
+        "lock": "Bloquear ordem do menu",
+        "collapseNavBar": "Recolher barra de navegação",
+        "expandNavBar": "Expandir barra de navegação"
+      }
+    }
+  },
+  "feedback": {
+    "errors": {
+      "restartCoreStopFailed": "Não foi possível parar o núcleo com segurança, então a reinicialização foi cancelada",
+      "quitCoreStopFailed": "Não foi possível parar o núcleo com segurança, então a saída foi cancelada"
+    }
+  }
+}
