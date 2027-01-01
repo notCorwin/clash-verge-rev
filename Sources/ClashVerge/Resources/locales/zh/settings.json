@@ -24,7 +24,7 @@
       },
       "notifications": {
         "tunMode": {
-          "autoDisabled": "由于服务不可用，TUN 模式已自动关闭",
+          "autoDisabled": "由于网络扩展不可用，TUN 模式已自动关闭",
           "autoDisableFailed": "自动关闭 TUN 模式失败"
         }
       }
@@ -32,8 +32,8 @@
     "proxyControl": {
       "tooltips": {
         "systemProxy": "修改操作系统的代理设置，如果开启失败，可手动修改操作系统的代理设置",
-        "tunMode": "TUN（虚拟网卡）模式接管系统所有流量，启用时无须打开系统代理",
-        "tunUnavailable": "TUN 模式需要安装服务模式或管理员模式"
+        "tunMode": "TUN（网络扩展）模式：通过 macOS 系统扩展透明接管系统 TCP/UDP/DNS 流量，无需 root 辅助程序或 mihomo TUN 设备。",
+        "tunUnavailable": "TUN 模式需要在“系统设置 → 通用 → 登录项与扩展 → 网络扩展”中允许 Clash Verge 网络扩展。"
       },
       "actions": {
         "installService": "安装服务",

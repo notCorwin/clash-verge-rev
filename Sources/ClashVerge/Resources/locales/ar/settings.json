@@ -24,7 +24,7 @@
       },
       "notifications": {
         "tunMode": {
-          "autoDisabled": "TUN Mode automatically disabled due to service unavailable",
+          "autoDisabled": "TUN Mode was disabled because the Network Extension is unavailable",
           "autoDisableFailed": "Failed to disable TUN Mode automatically"
         }
       }
@@ -32,8 +32,8 @@
     "proxyControl": {
       "tooltips": {
         "systemProxy": "عند التمكين، سيتم تعديل إعدادات الوكيل في نظام التشغيل. إذا فشل التمكين، فقم بتعديل إعدادات الوكيل في النظام يدويًا.",
-        "tunMode": "وضع TUN (بطاقة شبكة افتراضية): يلتقط كل حركة المرور في النظام. عند تمكينه، لا حاجة لتفعيل وكيل النظام.",
-        "tunUnavailable": "TUN requires Service Mode or Admin Mode"
+        "tunMode": "TUN (Network Extension) mode: transparently captures system TCP/UDP/DNS traffic through a macOS system extension, without a root helper or mihomo TUN device.",
+        "tunUnavailable": "TUN mode needs the Clash Verge Network Extension approved in System Settings → General → Login Items & Extensions → Network Extensions."
       },
       "actions": {
         "installService": "تثبيت الخدمة ",

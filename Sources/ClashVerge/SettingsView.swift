@@ -62,7 +62,7 @@ struct SettingsView: View {
         [
             .init(titleKey: "settings.sections.system.fields.autoLaunch", category: .system, icon: "power", sheet: nil, keywords: "login launch start"),
             .init(titleKey: "settings.sections.system.fields.silentStart", category: .system, icon: "bell.slash", sheet: nil, keywords: "silent background"),
-            .init(titleKey: "native.settings.system.tunSettings", category: .system, icon: "lock.shield", sheet: .tun, keywords: "tun mode toggle vpn virtual nic stack mtu device route dns hijack"),
+            .init(titleKey: "native.settings.system.tunSettings", category: .system, icon: "lock.shield", sheet: .tun, keywords: "tun mode toggle vpn virtual nic network extension transparent proxy dns hijack"),
             .init(titleKey: "native.settings.system.proxySettings", category: .system, icon: "network", sheet: .systemProxy, keywords: "system proxy toggle host bypass"),
             .init(titleKey: "settings.sections.clash.form.fields.allowLan", category: .clash, icon: "wifi", sheet: nil, keywords: "lan local network"),
             .init(titleKey: "settings.sections.clash.form.fields.dnsOverwrite", category: .clash, icon: "globe", sheet: .dns, keywords: "dns fake-ip nameserver"),
@@ -345,6 +345,16 @@ struct SettingsView: View {
 
     // MARK: System
 
+    private var tunStatusText: String {
+        switch model.networkExtensionState {
+        case .inactive: return l10n.t("native.settings.verge.networkExtensionStateInactive")
+        case .activating: return l10n.t("native.settings.verge.networkExtensionStateActivating")
+        case .active: return l10n.t("native.settings.verge.networkExtensionStateActive")
+        case .needsApproval: return l10n.t("native.settings.verge.networkExtensionStateNeedsApproval")
+        case .failed: return l10n.t("native.settings.verge.networkExtensionStateFailed")
+        }
+    }
+
     private var systemSettings: some View {
         VStack(spacing: 14) {
             settingsCard(l10n.t("settings.sections.system.title"), icon: "gearshape.2", tint: .vergeAccent) {
@@ -371,7 +381,7 @@ struct SettingsView: View {
                     InfoRow(label: l10n.t("settings.modals.sysproxy.fields.serverAddr"), value: "\(model.verge.proxyHost):\(model.clash.mixedPort)")
                 }
                 chevronButton(title: l10n.t("native.settings.system.proxySettings"), subtitle: l10n.t("settings.modals.sysproxy.fields.proxyBypass"), icon: "slider.horizontal.3", tint: .vergeTeal, action: { sheet = .systemProxy })
-                chevronButton(title: l10n.t("native.settings.system.tunSettings"), subtitle: "\(l10n.t("settings.modals.tun.fields.stack")): \(model.clash.tunStack)", icon: "lock.shield", tint: .vergePurple, divider: false, action: { sheet = .tun })
+                chevronButton(title: l10n.t("native.settings.system.tunSettings"), subtitle: tunStatusText, icon: "lock.shield", tint: .vergePurple, divider: false, action: { sheet = .tun })
             }
         }
     }

@@ -24,7 +24,7 @@
       },
       "notifications": {
         "tunMode": {
-          "autoDisabled": "حالت TUN به دلیل عدم دسترسی به سرویس، به طور خودکار غیرفعال می‌شود",
+          "autoDisabled": "TUN Mode was disabled because the Network Extension is unavailable",
           "autoDisableFailed": "غیرفعال کردن خودکار حالت TUN ناموفق بود"
         }
       }
@@ -32,8 +32,8 @@
     "proxyControl": {
       "tooltips": {
         "systemProxy": "به امکانات تنظیم پروکسی سیستم عامل دسترسی پیدا کنید. اگر فعال‌سازی ناموفق بود، پروکسی سیستم عامل را به‌صورت دستی تغییر دهید",
-        "tunMode": "حالت Tun (NIC مجازی): تمام ترافیک سیستم را ضبط می کند، وقتی فعال باشد، نیازی به فعال کردن پروکسی سیستم نیست.",
-        "tunUnavailable": "TUN به حالت سرویس یا حالت ادمین نیاز دارد"
+        "tunMode": "TUN (Network Extension) mode: transparently captures system TCP/UDP/DNS traffic through a macOS system extension, without a root helper or mihomo TUN device.",
+        "tunUnavailable": "TUN mode needs the Clash Verge Network Extension approved in System Settings → General → Login Items & Extensions → Network Extensions."
       },
       "actions": {
         "installService": "نصب سرویس",

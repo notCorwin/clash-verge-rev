@@ -1,6 +1,7 @@
 import Foundation
 import JavaScriptCore
 import Darwin
+import ClashVergeTunnelShared
 
 public struct SequenceOverride: Equatable, Sendable {
     public var prepend: [YAMLValue]
@@ -29,6 +30,7 @@ public struct RuntimeRenderInput: Sendable {
     public var profileUID: String?
     public var dnsConfig: YAMLValue?
     public var dnsOverrideEnabled: Bool
+    public var networkExtensionDNSPort: Int
 
     public init(
         profileConfig: YAMLValue,
@@ -44,7 +46,8 @@ public struct RuntimeRenderInput: Sendable {
         verge: VergeConfig,
         profileUID: String? = nil,
         dnsConfig: YAMLValue? = nil,
-        dnsOverrideEnabled: Bool = false
+        dnsOverrideEnabled: Bool = false,
+        networkExtensionDNSPort: Int = TunnelConstants.networkExtensionDNSPort
     ) {
         self.profileConfig = profileConfig
         self.profileName = profileName
@@ -60,6 +63,7 @@ public struct RuntimeRenderInput: Sendable {
         self.profileUID = profileUID
         self.dnsConfig = dnsConfig
         self.dnsOverrideEnabled = dnsOverrideEnabled
+        self.networkExtensionDNSPort = networkExtensionDNSPort
     }
 }
 
@@ -277,7 +281,11 @@ public enum ConfigRenderer {
             applyBuiltinEnhanced(&config)
         }
 
-        applyTunMode(&config, enable: input.verge.enableTunMode)
+        let managedDNSListen = applyTunMode(
+            &config,
+            enable: input.verge.enableTunMode,
+            networkExtensionDNSPort: input.networkExtensionDNSPort
+        )
 
         var appliedDNS: [String: YAMLValue] = [:]
         if input.dnsOverrideEnabled, let dnsConfig = input.dnsConfig, dnsConfig.objectValue != nil {
@@ -287,7 +295,8 @@ public enum ConfigRenderer {
         config = lowercaseTopLevelKeys(config)
         let authoritative = captureAuthoritative(
             config: config,
-            appliedDNS: appliedDNS
+            appliedDNS: appliedDNS,
+            managedDNSListen: managedDNSListen
         )
 
         var scriptLogs: [String: [ScriptLogEntry]] = [:]
@@ -323,7 +332,6 @@ public enum ConfigRenderer {
         let finalDiscarded = enforceAuthoritative(&config, auth: authoritative)
         _ = recordDiscarded(finalDiscarded, into: &discardedKeys, seen: &discardedSeen)
 
-        applyNativeDNSDefault(&config)
         ensureTunDefaultMtu(&config)
         cleanupProxyGroups(&config)
         sanitizeTunnelsProxy(&config)
@@ -502,27 +510,47 @@ private extension ConfigRenderer {
         }
     }
 
-    static func applyTunMode(_ config: inout YAMLValue, enable: Bool) {
+    /// TUN mode is implemented by the macOS Network Extension, not by mihomo's own TUN
+    /// stack. Mihomo only needs its mixed proxy port, fake-IP DNS and a loopback DNS
+    /// listener that the extension forwards intercepted DNS queries to.
+    @discardableResult
+    static func applyTunMode(
+        _ config: inout YAMLValue,
+        enable: Bool,
+        networkExtensionDNSPort: Int
+    ) -> String? {
         var tun = config["tun"]?.objectValue ?? [:]
-        if enable {
-            var dns = config["dns"]?.objectValue ?? [:]
-            let ipv6 = config["ipv6"]?.boolValue ?? false
-            let currentMode = dns["enhanced-mode"]?.stringValue ?? "fake-ip"
-            if currentMode == "fake-ip" {
-                dns["enable"] = .bool(true)
-                dns["ipv6"] = .bool(ipv6)
-                if dns["enhanced-mode"] == nil {
-                    dns["enhanced-mode"] = .string("fake-ip")
-                }
-                if dns["fake-ip-range"] == nil {
-                    dns["fake-ip-range"] = .string("198.18.0.1/16")
-                }
-                ensureFakeIPRange6(&dns)
-            }
-            config["dns"] = .object(dns)
-        }
-        tun["enable"] = .bool(enable)
+        // Never let mihomo create a utun device. The Network Extension owns interception
+        // and the leftover TUN keys remain only for backwards-compatible config files.
+        tun["enable"] = .bool(false)
         config["tun"] = .object(tun)
+        guard enable else { return nil }
+
+        var dns = config["dns"]?.objectValue ?? [:]
+        let ipv6 = config["ipv6"]?.boolValue ?? false
+        let currentMode = dns["enhanced-mode"]?.stringValue ?? "fake-ip"
+        if currentMode == "fake-ip" {
+            dns["enable"] = .bool(true)
+            dns["ipv6"] = .bool(ipv6)
+            if dns["enhanced-mode"] == nil {
+                dns["enhanced-mode"] = .string("fake-ip")
+            }
+            if dns["fake-ip-range"] == nil {
+                dns["fake-ip-range"] = .string("198.18.0.1/16")
+            }
+            ensureFakeIPRange6(&dns)
+        }
+        let listen: String?
+        if dns["enable"]?.boolValue == true {
+            let address = "127.0.0.1:\(networkExtensionDNSPort)"
+            dns["listen"] = .string(address)
+            listen = address
+        } else {
+            dns.removeValue(forKey: "listen")
+            listen = nil
+        }
+        config["dns"] = .object(dns)
+        return listen
     }
 
     static func isDNSSettingSet(_ value: YAMLValue) -> Bool {
@@ -625,7 +653,8 @@ private extension ConfigRenderer {
 
     static func captureAuthoritative(
         config: YAMLValue,
-        appliedDNS: [String: YAMLValue]
+        appliedDNS: [String: YAMLValue],
+        managedDNSListen: String?
     ) -> CVAuthoritativeFields {
         var controlPlane: [String: YAMLValue] = [:]
         for key in cvControlPlaneKeys {
@@ -643,7 +672,10 @@ private extension ConfigRenderer {
                 tunValues[key] = value
             }
         }
-        let dns = appliedDNS["dns"]?.objectValue ?? [:]
+        var dns = appliedDNS["dns"]?.objectValue ?? [:]
+        if let managedDNSListen {
+            dns["listen"] = .string(managedDNSListen)
+        }
         let hosts = appliedDNS["hosts"]
         return CVAuthoritativeFields(
             controlPlane: controlPlane,
@@ -943,19 +975,6 @@ private extension ConfigRenderer {
 // MARK: - Post processing
 
 private extension ConfigRenderer {
-    static func applyNativeDNSDefault(_ config: inout YAMLValue) {
-        guard let dns = config["dns"]?.objectValue,
-              dns["enable"]?.boolValue == true,
-              dns["enhanced-mode"]?.stringValue == "fake-ip",
-              var tun = config["tun"]?.objectValue,
-              tun["enable"]?.boolValue == true else { return }
-        let mode = tun["dns-mode"]
-        if mode == nil || mode?.stringValue == "" {
-            tun["dns-mode"] = .string("native")
-            config["tun"] = .object(tun)
-        }
-    }
-
     static func ensureTunDefaultMtu(_ config: inout YAMLValue) {
         guard var tun = config["tun"]?.objectValue else { return }
         let mtu = tun["mtu"]

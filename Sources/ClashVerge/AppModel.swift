@@ -3,6 +3,7 @@ import Combine
 import Foundation
 import SwiftUI
 import ClashVergeCore
+import ClashVergeTunnelShared
 
 // MARK: - View-facing value types
 
@@ -141,6 +142,7 @@ final class AppModel: ObservableObject {
     @Published var systemInfo: SystemInformation = NetworkInfoService.systemInformation()
     @Published var networkInterfaces: [NetworkInterfaceInfo] = []
     @Published var systemProxyStatus: SystemProxyStatus?
+    @Published var networkExtensionState: NetworkExtensionState = .inactive
     @Published var launchAtLoginEnabled = false
     @Published var primaryNetworkService: String?
 
@@ -174,6 +176,7 @@ final class AppModel: ObservableObject {
     let logger: FileLogger
     let coreLogger: FileLogger
     let systemProxyService: SystemProxyService
+    let networkExtensionController: NetworkExtensionController
     let backupService: BackupService
     let updateService: UpdateService
     let networkInfoService: NetworkInfoService
@@ -202,6 +205,7 @@ final class AppModel: ObservableObject {
     var isShuttingDown = false
     var isReloadingAfterRestore = false
     var isApplyingSystemProxy = false
+    var networkExtensionConnectionActive = false
 
     var hasConfigLoadFailure: Bool { vergeLoadFailed || clashLoadFailed || profilesLoadFailed }
 
@@ -257,6 +261,9 @@ final class AppModel: ObservableObject {
         self.profileService = ProfileService(store: store)
         self.coreManager = CoreManager()
         self.systemProxyService = SystemProxyService()
+        self.networkExtensionController = NetworkExtensionController(
+            extensionBundleIdentifier: TunnelConstants.extensionBundleIdentifier
+        )
         self.backupService = BackupService(paths: paths)
         self.updateService = UpdateService()
         self.networkInfoService = NetworkInfoService()
@@ -276,6 +283,20 @@ final class AppModel: ObservableObject {
         }
         self.coreManager.onStateChange = { [weak self] state in
             Task { @MainActor [weak self] in self?.handleCoreManagerState(state) }
+        }
+        self.networkExtensionController.stateHandler = { [weak self] state in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                self.networkExtensionState = state
+                switch state {
+                case .active:
+                    self.networkExtensionConnectionActive = true
+                case .inactive:
+                    self.networkExtensionConnectionActive = false
+                default:
+                    break
+                }
+            }
         }
     }
 
@@ -395,12 +416,14 @@ final class AppModel: ObservableObject {
             let started = await startCore(showErrors: false)
             if !started, verge.enableTunMode {
                 // A persisted TUN preference must not strand the next launch: fall back to a normal start.
+                let failureMessage = networkExtensionFailureMessage
                 verge.enableTunMode = false
                 clash.tunEnabled = false
                 try? store.saveVerge(verge)
                 try? store.saveClash(clash)
                 if await startCore(showErrors: false) {
-                    showToast(Localization.shared.t("settings.sections.system.notifications.tunMode.autoDisabled"), style: .warning, duration: 4)
+                    let message = failureMessage ?? Localization.shared.t("settings.sections.system.notifications.tunMode.autoDisabled")
+                    showToast(message, style: .warning, duration: 5)
                 }
             }
         } else if currentProfile == nil {

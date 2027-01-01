@@ -415,13 +415,6 @@
       "layoutColumns": "Proxy grid columns (0 = auto)",
       "hotkeyEnable": "Enable global hotkeys",
       "hotkeyHint": "Global hotkeys are available from the menu bar or the app menu. Use the shortcuts shown in the app menu.",
-      "tunStack": "TUN Stack",
-      "tunDevice": "Device Name",
-      "tunMTU": "MTU",
-      "tunAutoRoute": "Auto Route",
-      "tunStrictRoute": "Strict Route",
-      "tunAutoDetect": "Auto Detect Interface",
-      "tunDNSHijack": "DNS Hijack",
       "tunSettings": "TUN Settings",
       "proxyHost": "Proxy Host",
       "useDefaultBypass": "Always use default bypass",
@@ -452,11 +445,19 @@
       "copyEnv": "Copy Environment Variables",
       "hideInactive": "Hide inactive proxy groups",
       "keychainFailed": "Unable to store the password in the macOS Keychain.",
-      "invalidMtu": "MTU must be between 576 and 65535",
       "invalidTimeoutRange": "Timeout must be between 500 and 60000 ms",
       "webUI": "Web UI",
       "webUIConfigured": "Configured dashboards",
-      "webdavSaveFirst": "Save the WebDAV settings before refreshing or uploading."
+      "webdavSaveFirst": "Save the WebDAV settings before refreshing or uploading.",
+      "networkExtensionStatus": "Network Extension Status",
+      "networkExtensionStateInactive": "Inactive",
+      "networkExtensionStateActivating": "Starting…",
+      "networkExtensionStateActive": "Active",
+      "networkExtensionStateNeedsApproval": "Waiting for approval",
+      "networkExtensionStateFailed": "Unavailable",
+      "networkExtensionHint": "TUN mode uses a macOS Network Extension transparent proxy instead of a root helper or mihomo TUN device. The bundled system extension forwards TCP, UDP and DNS flows to the local mihomo core; ICMP is not intercepted. On first use, approve Clash Verge in System Settings → General → Login Items & Extensions → Network Extensions. Bypass rules follow the system proxy bypass list.",
+      "openNetworkExtensionSettings": "Open Network Extensions Settings",
+      "networkExtensionDNSActive": "Mihomo DNS listener on 127.0.0.1:%d (when DNS is enabled)"
     }
   }
 }

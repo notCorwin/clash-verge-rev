@@ -137,7 +137,7 @@ final class ConfigRendererTests: XCTestCase {
 
     // MARK: TUN and DNS defaults
 
-    func testTunEnableFakeIPDNSAndNativeDefault() throws {
+    func testTunEnableUsesNetworkExtensionDNSListenerAndDisablesMihomoTUN() throws {
         var verge = VergeConfig()
         verge.enableTunMode = true
         let profile = try parseYAML("proxies: []\nipv6: true\ndns:\n  enhanced-mode: fake-ip\n")
@@ -154,10 +154,22 @@ final class ConfigRendererTests: XCTestCase {
         XCTAssertEqual(dns["enhanced-mode"]?.stringValue, "fake-ip")
         XCTAssertEqual(dns["fake-ip-range"]?.stringValue, "198.18.0.1/16")
         XCTAssertEqual(dns["fake-ip-range6"]?.stringValue, "2001:2::0/64")
+        XCTAssertEqual(dns["listen"]?.stringValue, "127.0.0.1:10553")
         let tun = try XCTUnwrap(config["tun"]?.objectValue)
-        XCTAssertEqual(tun["enable"]?.boolValue, true)
+        // The Network Extension intercepts traffic; mihomo must never create its own utun.
+        XCTAssertEqual(tun["enable"]?.boolValue, false)
         XCTAssertEqual(tun["mtu"]?.intValue, 1500)
-        XCTAssertEqual(tun["dns-mode"]?.stringValue, "native")
+        XCTAssertNil(tun["dns-mode"])
+
+        // A custom DNS listener port is honored for development builds.
+        let customPort = try ConfigRenderer.render(RuntimeRenderInput(
+            profileConfig: profile,
+            profileName: "Tun",
+            clashConfig: ClashConfig.template(),
+            verge: verge,
+            networkExtensionDNSPort: 10554
+        ))
+        XCTAssertEqual(customPort.config.objectValue?["dns"]?.objectValue?["listen"]?.stringValue, "127.0.0.1:10554")
 
         // IPv6 disabled: no fake-ip-range6.
         let noIPv6 = try parseYAML("proxies: []\n")
@@ -175,8 +187,9 @@ final class ConfigRendererTests: XCTestCase {
         XCTAssertEqual(noIPv6Config["dns"]?.objectValue?["enhanced-mode"]?.stringValue, "fake-ip")
         XCTAssertEqual(noIPv6Config["dns"]?.objectValue?["fake-ip-range"]?.stringValue, "198.18.0.1/16")
         XCTAssertNil(noIPv6Config["dns"]?.objectValue?["fake-ip-range6"])
+        XCTAssertEqual(noIPv6Config["dns"]?.objectValue?["listen"]?.stringValue, "127.0.0.1:10553")
 
-        // Deliberate redir-host setup is left alone.
+        // Deliberate redir-host setup keeps its DNS settings but still gets the local listener.
         let redirHost = try parseYAML("dns:\n  enable: false\n  enhanced-mode: redir-host\n")
         let redirRendered = try ConfigRenderer.render(RuntimeRenderInput(
             profileConfig: redirHost,
@@ -190,10 +203,12 @@ final class ConfigRendererTests: XCTestCase {
         XCTAssertEqual(redirDNS["enhanced-mode"]?.stringValue, "redir-host")
         XCTAssertNil(redirDNS["fake-ip-range"])
         XCTAssertNil(redirDNS["fake-ip-range6"])
+        XCTAssertNil(redirDNS["listen"])
         XCTAssertNil(redirConfig["tun"]?.objectValue?["dns-mode"])
+        XCTAssertEqual(redirConfig["tun"]?.objectValue?["enable"]?.boolValue, false)
         XCTAssertEqual(redirConfig["tun"]?.objectValue?["mtu"]?.intValue, 1500)
 
-        // TUN off leaves DNS untouched.
+        // TUN off leaves DNS untouched and still never enables mihomo's TUN.
         let dnsDisabled = try parseYAML("dns:\n  enable: false\n")
         let offRendered = try ConfigRenderer.render(RuntimeRenderInput(
             profileConfig: dnsDisabled,
@@ -203,47 +218,14 @@ final class ConfigRendererTests: XCTestCase {
         ))
         let offConfig = try XCTUnwrap(offRendered.config.objectValue)
         XCTAssertEqual(offConfig["dns"]?.objectValue?["enable"]?.boolValue, false)
+        XCTAssertNil(offConfig["dns"]?.objectValue?["listen"])
         XCTAssertNil(offConfig["tun"]?.objectValue?["dns-mode"])
         XCTAssertEqual(offConfig["tun"]?.objectValue?["enable"]?.boolValue, false)
         XCTAssertEqual(offConfig["tun"]?.objectValue?["mtu"]?.intValue, 1500)
 
-        // Existing dns-mode wins; blank dns-mode becomes native.
-        func dnsMode(clashDnsMode: YAMLValue?, dnsEnabled: Bool = true) throws -> String? {
-            var clash = ClashConfig.template()
-            var tunMap: [String: YAMLValue] = ["enable": .bool(false), "stack": .string("system")]
-            if let clashDnsMode { tunMap["dns-mode"] = clashDnsMode }
-            clash.mapping["tun"] = .object(tunMap)
-            let dnsText = dnsEnabled
-                ? "dns: {enable: true, enhanced-mode: fake-ip}\n"
-                : "dns: {enable: false, enhanced-mode: redir-host}\n"
-            let rendered = try ConfigRenderer.render(RuntimeRenderInput(
-                profileConfig: try parseYAML(dnsText),
-                profileName: "DNS Mode",
-                clashConfig: clash,
-                verge: verge
-            ))
-            return rendered.config.objectValue?["tun"]?.objectValue?["dns-mode"]?.stringValue
-        }
-        XCTAssertEqual(try dnsMode(clashDnsMode: nil), "native")
-        XCTAssertEqual(try dnsMode(clashDnsMode: .string("")), "native")
-        XCTAssertEqual(try dnsMode(clashDnsMode: .string("disabled")), "disabled")
-        XCTAssertNil(try dnsMode(clashDnsMode: nil, dnsEnabled: false))
-
-        // A non-authoritative dns-mode written by a merge survives.
-        var noModeClash = ClashConfig.template()
-        noModeClash.mapping["tun"] = .object(["enable": .bool(false), "stack": .string("system")])
-        let hijacked = try ConfigRenderer.render(RuntimeRenderInput(
-            profileConfig: try parseYAML("dns: {enable: true, enhanced-mode: fake-ip}\n"),
-            profileName: "DNS Mode",
-            profileMerge: try parseYAML("tun: {dns-mode: hijack}"),
-            clashConfig: noModeClash,
-            verge: verge
-        ))
-        XCTAssertEqual(hijacked.config.objectValue?["tun"]?.objectValue?["dns-mode"]?.stringValue, "hijack")
-
-        // Existing tun keys survive enabling.
-        let existingTun = try parseYAML("tun:\n  stack: gvisor\n  auto-route: false\n")
-        let minimalClash = ClashConfig(mapping: ["tun": .object(["enable": .bool(false)])])
+        // Existing tun keys survive enabling but the enable flag is always forced off.
+        let existingTun = try parseYAML("tun:\n  enable: true\n  stack: gvisor\n  auto-route: false\n  mtu: 1400\n")
+        let minimalClash = ClashConfig(mapping: ["tun": .object(["enable": .bool(true)])])
         let existingRendered = try ConfigRenderer.render(RuntimeRenderInput(
             profileConfig: existingTun,
             profileName: "Tun Keys",
@@ -253,8 +235,27 @@ final class ConfigRendererTests: XCTestCase {
         let existingConfig = try XCTUnwrap(existingRendered.config.objectValue)
         XCTAssertEqual(existingConfig["tun"]?.objectValue?["stack"]?.stringValue, "gvisor")
         XCTAssertEqual(existingConfig["tun"]?.objectValue?["auto-route"]?.boolValue, false)
-        XCTAssertEqual(existingConfig["tun"]?.objectValue?["enable"]?.boolValue, true)
-        XCTAssertEqual(existingConfig["tun"]?.objectValue?["mtu"]?.intValue, 1500)
+        XCTAssertEqual(existingConfig["tun"]?.objectValue?["enable"]?.boolValue, false)
+        XCTAssertEqual(existingConfig["tun"]?.objectValue?["mtu"]?.intValue, 1400)
+        XCTAssertEqual(existingConfig["dns"]?.objectValue?["listen"]?.stringValue, "127.0.0.1:10553")
+    }
+
+    func testTunModeDNSListenerIsAuthoritativeAgainstMergeAndScript() throws {
+        var verge = VergeConfig()
+        verge.enableTunMode = true
+        let rendered = try ConfigRenderer.render(RuntimeRenderInput(
+            profileConfig: try parseYAML("dns: {enable: true, enhanced-mode: fake-ip, listen: 0.0.0.0:53}\n"),
+            profileName: "TunDNS",
+            profileMerge: try parseYAML("tun: {enable: true}\ndns: {listen: \"0.0.0.0:5353\"}\n"),
+            profileScript: "function main(config) { config.tun.enable = true; config.dns.listen = '1.1.1.1:53'; return config; }",
+            clashConfig: ClashConfig.template(),
+            verge: verge
+        ))
+        let config = try XCTUnwrap(rendered.config.objectValue)
+        XCTAssertEqual(config["dns"]?.objectValue?["listen"]?.stringValue, "127.0.0.1:10553")
+        XCTAssertEqual(config["tun"]?.objectValue?["enable"]?.boolValue, false)
+        XCTAssertTrue(rendered.discardedKeys.contains("dns.listen"))
+        XCTAssertTrue(rendered.discardedKeys.contains("tun.enable"))
     }
 
     // MARK: Builtin enhance
@@ -756,7 +757,8 @@ final class ConfigRendererTests: XCTestCase {
           config["MIXED-PORT"] = 2080;
           config.secret = "hacked-again";
           config.tun.mtu = 800;
-          config.tun.enable = false;
+          config.tun.enable = true;
+          config.dns.listen = "0.0.0.0:53";
           config["allow-lan"] = false;
           config.dns.enable = false;
           config["socks-port"] = 1080;
@@ -781,11 +783,12 @@ final class ConfigRendererTests: XCTestCase {
         XCTAssertEqual(config["allow-lan"]?.boolValue, true)
         XCTAssertEqual(config["bind-address"]?.stringValue, "127.0.0.1")
         XCTAssertEqual(config["tun"]?.objectValue?["mtu"]?.intValue, 1400)
-        XCTAssertEqual(config["tun"]?.objectValue?["enable"]?.boolValue, true)
+        XCTAssertEqual(config["tun"]?.objectValue?["enable"]?.boolValue, false)
         XCTAssertEqual(config["dns"]?.objectValue?["enable"]?.boolValue, true)
+        XCTAssertEqual(config["dns"]?.objectValue?["listen"]?.stringValue, "127.0.0.1:10553")
         XCTAssertNil(config["socks-port"])
         XCTAssertEqual(config["extra-key"]?.stringValue, "kept")
-        for key in ["mixed-port", "secret", "tun.mtu", "tun.enable", "allow-lan", "dns.enable", "socks-port"] {
+        for key in ["mixed-port", "secret", "tun.mtu", "tun.enable", "allow-lan", "dns.enable", "dns.listen", "socks-port"] {
             XCTAssertTrue(rendered.discardedKeys.contains(key), "missing discarded key \(key) in \(rendered.discardedKeys)")
             XCTAssertEqual(rendered.discardedKeys.filter { $0 == key }.count, 1, "duplicate discarded key \(key)")
         }

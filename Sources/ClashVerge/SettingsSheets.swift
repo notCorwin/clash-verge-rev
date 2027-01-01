@@ -1,6 +1,7 @@
 import AppKit
 import SwiftUI
 import ClashVergeCore
+import ClashVergeTunnelShared
 
 // MARK: - Shared field
 
@@ -321,84 +322,71 @@ struct DNSSettingsSheet: View {
 struct TunSettingsSheet: View {
     @EnvironmentObject private var model: AppModel
     @EnvironmentObject private var l10n: Localization
-    @Environment(\.dismiss) private var dismiss
-    @State private var stack = "system"
-    @State private var device = ""
-    @State private var autoRoute = true
-    @State private var strictRoute = false
-    @State private var autoDetect = true
-    @State private var dnsHijack = "any:53"
-    @State private var mtu = "1500"
-    @State private var saving = false
-    @State private var localError: String?
-    @State private var loaded = false
+
+    private var statusText: String {
+        switch model.networkExtensionState {
+        case .inactive: return l10n.t("native.settings.verge.networkExtensionStateInactive")
+        case .activating: return l10n.t("native.settings.verge.networkExtensionStateActivating")
+        case .active: return l10n.t("native.settings.verge.networkExtensionStateActive")
+        case .needsApproval: return l10n.t("native.settings.verge.networkExtensionStateNeedsApproval")
+        case .failed: return l10n.t("native.settings.verge.networkExtensionStateFailed")
+        }
+    }
+
+    private var statusTone: BadgeTone {
+        switch model.networkExtensionState {
+        case .inactive: return .neutral
+        case .activating: return .accent
+        case .active: return .success
+        case .needsApproval: return .warning
+        case .failed: return .danger
+        }
+    }
+
+    private var hintText: String {
+        let base = l10n.t("native.settings.verge.networkExtensionHint")
+        let dnsPort = TunnelConstants.dnsPort(isDevelopment: model.paths.isDevelopment)
+        return base + "\n\n" + String(format: l10n.t("native.settings.verge.networkExtensionDNSActive"), dnsPort)
+    }
 
     var body: some View {
-        SheetChrome(title: l10n.t("native.settings.verge.tunSettings"), subtitle: l10n.t("native.settings.verge.restartHint"), width: 500) {
+        SheetChrome(title: l10n.t("native.settings.system.tunSettings"), width: 520) {
             VStack(alignment: .leading, spacing: 13) {
-                HStack(alignment: .top, spacing: 12) {
-                    SettingsField(l10n.t("native.settings.verge.tunStack")) {
-                        Picker("", selection: $stack) {
-                            Text("system").tag("system")
-                            Text("gvisor").tag("gvisor")
-                            Text("mixed").tag("mixed")
-                        }
-                        .labelsHidden()
-                        .pickerStyle(.menu)
-                        .frame(width: 130)
-                    }
-                    SettingsField(l10n.t("native.settings.verge.tunDevice")) {
-                        TextField("utun", text: $device).textFieldStyle(.roundedBorder)
-                    }
-                    SettingsField(l10n.t("native.settings.verge.tunMTU")) {
-                        TextField("1500", text: $mtu).textFieldStyle(.roundedBorder).frame(width: 82)
+                HStack(spacing: 10) {
+                    Text(l10n.t("native.settings.verge.networkExtensionStatus"))
+                        .font(.system(size: 12.5, weight: .medium))
+                    Spacer()
+                    Badge(text: statusText, tone: statusTone)
+                }
+                if case .failed(let message) = model.networkExtensionState {
+                    ErrorBanner(message: message)
+                }
+                Text(hintText)
+                    .font(.system(size: 12.5))
+                    .foregroundStyle(Color.vergeTextSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .textSelection(.enabled)
+                InfoRow(
+                    label: l10n.t("settings.modals.sysproxy.fields.serverAddr"),
+                    value: "127.0.0.1:\(model.clash.mixedPort)",
+                    monospaced: true
+                )
+                InfoRow(
+                    label: l10n.t("native.settings.verge.bypass"),
+                    value: model.systemProxyBypassList.joined(separator: ", ")
+                )
+                Divider().opacity(0.7)
+                Button(l10n.t("native.settings.verge.openNetworkExtensionSettings")) {
+                    if let url = URL(string: "x-apple.systempreferences:com.apple.LoginItems-Settings.extension") {
+                        NSWorkspace.shared.open(url)
                     }
                 }
-                VStack(alignment: .leading, spacing: 8) {
-                    Toggle(l10n.t("native.settings.verge.tunAutoRoute"), isOn: $autoRoute)
-                    Toggle(l10n.t("native.settings.verge.tunStrictRoute"), isOn: $strictRoute)
-                    Toggle(l10n.t("native.settings.verge.tunAutoDetect"), isOn: $autoDetect)
-                }
-                .toggleStyle(.switch)
-                .controlSize(.small)
-                .font(.system(size: 12.5))
-                SettingsField(l10n.t("native.settings.verge.tunDNSHijack")) {
-                    TextField("any:53", text: $dnsHijack)
-                        .textFieldStyle(.roundedBorder)
-                        .font(.system(size: 12.5, design: .monospaced))
-                }
-                if let localError { ErrorBanner(message: localError) }
+                .buttonStyle(.verge())
             }
             .padding(22)
-            SheetFooter(
-                primaryTitle: saving ? l10n.t("native.common.working") : l10n.t("shared.actions.save"),
-                primaryDisabled: saving,
-                onCancel: { dismiss() },
-                onPrimary: {
-                    guard let mtuValue = Int(mtu), (576...65535).contains(mtuValue) else {
-                        localError = l10n.t("native.settings.verge.invalidMtu")
-                        return
-                    }
-                    saving = true
-                    localError = nil
-                    Task {
-                        let ok = await model.applyTunSettings(stack: stack, autoRoute: autoRoute, strictRoute: strictRoute, autoDetect: autoDetect, dnsHijack: dnsHijack, mtu: mtuValue, device: device)
-                        saving = false
-                        if ok { dismiss() } else { localError = model.lastErrorMessage ?? l10n.t("shared.feedback.errors.unexpected") }
-                    }
-                }
-            )
-        }
-        .onAppear {
-            guard !loaded else { return }
-            loaded = true
-            stack = model.clash.tunStack
-            device = model.clash.tunDevice
-            autoRoute = model.clash.tunAutoRoute
-            strictRoute = model.clash.tunStrictRoute
-            autoDetect = model.clash.tunAutoDetectInterface
-            dnsHijack = model.clash.tunDNSHijack
-            mtu = String(model.clash.tunMTU)
+            .onAppear {
+                Task { await model.refreshNetworkExtensionStatus() }
+            }
         }
     }
 }

@@ -24,7 +24,7 @@
       },
       "notifications": {
         "tunMode": {
-          "autoDisabled": "Modo TUN desativado automaticamente porque o serviço está indisponível",
+          "autoDisabled": "TUN Mode was disabled because the Network Extension is unavailable",
           "autoDisableFailed": "Falha ao desativar o Modo TUN automaticamente"
         }
       }
@@ -32,8 +32,8 @@
     "proxyControl": {
       "tooltips": {
         "systemProxy": "Ative para modificar as configurações de proxy do sistema operacional. Se a ativação falhar, modifique as configurações de proxy do sistema operacional manualmente",
-        "tunMode": "Modo Tun (placa de rede virtual): captura todo o tráfego do sistema. Quando ativado, não é necessário ativar o proxy do sistema.",
-        "tunUnavailable": "O TUN requer o Modo Serviço ou o Modo Administrador"
+        "tunMode": "TUN (Network Extension) mode: transparently captures system TCP/UDP/DNS traffic through a macOS system extension, without a root helper or mihomo TUN device.",
+        "tunUnavailable": "TUN mode needs the Clash Verge Network Extension approved in System Settings → General → Login Items & Extensions → Network Extensions."
       },
       "actions": {
         "installService": "Instalar Serviço",

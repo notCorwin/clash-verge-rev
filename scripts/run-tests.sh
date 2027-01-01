@@ -16,12 +16,13 @@ fi
 
 echo "XCTest is not available in this toolchain; using the standalone test harness."
 HARNESS="${TMPDIR:-/tmp}/clash-verge-test-harness-$$"
-mkdir -p "$HARNESS/Sources/ClashVergeCore" "$HARNESS/Sources/XCTest" "$HARNESS/Tests/ClashVergeCoreTests"
+mkdir -p "$HARNESS/Sources/ClashVergeTunnelShared" "$HARNESS/Sources/ClashVergeCore" "$HARNESS/Sources/XCTest" "$HARNESS/Tests/ClashVergeCoreTests"
 cleanup() {
   if [[ "${KEEP_TEST_HARNESS:-0}" != "1" ]]; then rm -rf "$HARNESS"; fi
 }
 trap cleanup EXIT
 
+cp "$ROOT"/Sources/ClashVergeTunnelShared/*.swift "$HARNESS/Sources/ClashVergeTunnelShared/"
 cp "$ROOT"/Sources/ClashVergeCore/*.swift "$HARNESS/Sources/ClashVergeCore/"
 cp "$ROOT"/Tests/ClashVergeCoreTests/*.swift "$HARNESS/Tests/ClashVergeCoreTests/"
 cp "$ROOT/scripts/test-harness/XCTest.swift" "$HARNESS/Sources/XCTest/XCTest.swift"
@@ -36,13 +37,18 @@ let package = Package(
     platforms: [.macOS(.v13)],
     targets: [
         .target(
+            name: "ClashVergeTunnelShared",
+            path: "Sources/ClashVergeTunnelShared"
+        ),
+        .target(
             name: "ClashVergeCore",
+            dependencies: ["ClashVergeTunnelShared"],
             path: "Sources/ClashVergeCore"
         ),
         .target(name: "XCTest", path: "Sources/XCTest"),
         .executableTarget(
             name: "TestHarness",
-            dependencies: ["ClashVergeCore", "XCTest"],
+            dependencies: ["ClashVergeCore", "ClashVergeTunnelShared", "XCTest"],
             path: "Tests/ClashVergeCoreTests"
         ),
     ],

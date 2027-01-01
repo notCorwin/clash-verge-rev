@@ -24,7 +24,7 @@
       },
       "notifications": {
         "tunMode": {
-          "autoDisabled": "Chế độ TUN đã tự động tắt vì dịch vụ không khả dụng",
+          "autoDisabled": "TUN Mode was disabled because the Network Extension is unavailable",
           "autoDisableFailed": "Không tự động tắt được chế độ TUN"
         }
       }
@@ -32,8 +32,8 @@
     "proxyControl": {
       "tooltips": {
         "systemProxy": "Bật để thay đổi thiết lập proxy của hệ điều hành. Nếu bật thất bại, hãy thay đổi thiết lập proxy của hệ điều hành theo cách thủ công",
-        "tunMode": "Chế độ Tun (card mạng ảo): bắt toàn bộ lưu lượng của hệ thống; khi đã bật thì không cần bật proxy hệ thống.",
-        "tunUnavailable": "TUN cần Chế độ dịch vụ hoặc Chế độ quản trị"
+        "tunMode": "TUN (Network Extension) mode: transparently captures system TCP/UDP/DNS traffic through a macOS system extension, without a root helper or mihomo TUN device.",
+        "tunUnavailable": "TUN mode needs the Clash Verge Network Extension approved in System Settings → General → Login Items & Extensions → Network Extensions."
       },
       "actions": {
         "installService": "Cài dịch vụ",

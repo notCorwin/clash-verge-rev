@@ -2,10 +2,12 @@
 
 build:
 	swift build --product ClashVerge
+	swift build --product ClashVergeNetworkExtension
 	swift build --product ClashVergeScriptRunner
 
 release:
 	swift build -c release --product ClashVerge
+	swift build -c release --product ClashVergeNetworkExtension
 	swift build -c release --product ClashVergeScriptRunner
 
 test:
@@ -15,6 +17,8 @@ run: build
 	CLASH_VERGE_DEV=1 swift run --skip-build ClashVerge
 
 # Builds build/ClashVerge.app. Set MIHOMO_BINARY=/path/to/mihomo to embed a core.
+# Set SIGN_IDENTITY plus APP_PROVISIONING_PROFILE / EXTENSION_PROVISIONING_PROFILE
+# for a build whose Network Extension can be activated by macOS.
 app:
 	./scripts/build-app.sh release
 

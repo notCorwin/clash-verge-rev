@@ -24,7 +24,7 @@
       },
       "notifications": {
         "tunMode": {
-          "autoDisabled": "由於服務不可使用，虛擬網路介面卡模式已自動停用",
+          "autoDisabled": "由于网络扩展不可用，TUN 模式已自动关闭",
           "autoDisableFailed": "自動停用虛擬網路介面卡模式失敗"
         }
       }
@@ -32,8 +32,8 @@
     "proxyControl": {
       "tooltips": {
         "systemProxy": "修改作業系統的代理設定，如果開啟失敗，可手動修改作業系統的代理設定",
-        "tunMode": "TUN（虛擬網路介面卡）模式接管系統所有流量，啟用時無需開啟系統代理",
-        "tunUnavailable": "虛擬網路介面卡模式需要安裝服務模式或以系統管理員身分執行"
+        "tunMode": "TUN（网络扩展）模式：通过 macOS 系统扩展透明接管系统 TCP/UDP/DNS 流量，无需 root 辅助程序或 mihomo TUN 设备。",
+        "tunUnavailable": "TUN 模式需要在“系统设置 → 通用 → 登录项与扩展 → 网络扩展”中允许 Clash Verge 网络扩展。"
       },
       "actions": {
         "installService": "安裝服務",

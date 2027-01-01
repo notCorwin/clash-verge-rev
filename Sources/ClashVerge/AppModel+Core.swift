@@ -1,6 +1,7 @@
 import AppKit
 import Foundation
 import ClashVergeCore
+import ClashVergeTunnelShared
 
 extension AppModel {
     // MARK: API helpers
@@ -74,7 +75,8 @@ extension AppModel {
             clash: clash,
             verge: verge,
             dnsText: dnsText,
-            dnsOverrideEnabled: dnsEnabled
+            dnsOverrideEnabled: dnsEnabled,
+            networkExtensionDNSPort: TunnelConstants.dnsPort(isDevelopment: paths.isDevelopment)
         )
         let paths = self.paths
         // YAML parsing, merge/script execution (JavaScriptCore) and serialization can be
@@ -170,9 +172,23 @@ extension AppModel {
         }
 
         coreVersion = readyVersion.version
+        appendLog(level: "info", category: "Core", message: "Core ready: mihomo \(readyVersion.version)")
+        if verge.enableTunMode {
+            do {
+                try await startNetworkExtension(rendered: rendered)
+            } catch {
+                coreFailureHandled = true
+                await coreManager.stop()
+                coreState = .failed(error.localizedDescription)
+                coreStartedAt = nil
+                stopStreams()
+                resetRuntimeState()
+                if showErrors { showError(error) }
+                return false
+            }
+        }
         coreState = .running
         coreStartedAt = Date()
-        appendLog(level: "info", category: "Core", message: "Core ready: mihomo \(readyVersion.version)")
         await didCoreBecomeReady(rendered: rendered)
         return true
     }
@@ -272,6 +288,7 @@ extension AppModel {
         stopStreams()
         pollingTask?.cancel()
         pollingTask = nil
+        await stopNetworkExtensionIfNeeded()
         if disableSystemProxy {
             let proxyStatus = await systemProxyService.status()
             if verge.enableSystemProxy || (proxyStatus.enabled && proxyStatus.port == clash.mixedPort) {
@@ -341,6 +358,7 @@ extension AppModel {
         pollingTask = nil
         coreState = .stopping
         coreStartedAt = nil
+        await stopNetworkExtensionIfNeeded()
         await coreManager.stop()
         resetRuntimeState()
         let ok = await startCore(rendered: rendered, showErrors: showErrors)
@@ -365,6 +383,7 @@ extension AppModel {
             appendLog(level: "error", category: "Core", message: "Core stopped unexpectedly: \(message)")
             Task { [weak self] in
                 guard let self else { return }
+                await self.stopNetworkExtensionIfNeeded()
                 let proxyStatus = await self.systemProxyService.status()
                 if self.verge.enableSystemProxy || (proxyStatus.enabled && proxyStatus.port == self.clash.mixedPort) {
                     await self.applySystemProxy(enabled: false, silent: true)
@@ -561,6 +580,82 @@ extension AppModel {
         }
     }
 
+    // MARK: Network Extension (TUN mode)
+
+    private func makeTransparentProxyConfiguration(rendered: RenderedRuntimeConfig) -> TransparentProxyConfiguration? {
+        let dnsPort = TunnelConstants.dnsPort(isDevelopment: paths.isDevelopment)
+        let dnsAddress = "127.0.0.1:\(dnsPort)"
+        let dns = rendered.config["dns"]?.objectValue
+        let usesMihomoDNS = dns?["enable"]?.boolValue == true && dns?["listen"]?.stringValue == dnsAddress
+        let authEntries = rendered.config["authentication"]?.arrayValue?.compactMap(\.stringValue)
+        let credentials = TransparentProxyConfiguration.credentials(fromAuthentication: authEntries)
+        return TransparentProxyConfiguration(
+            proxyHost: "127.0.0.1",
+            proxyPort: clash.mixedPort,
+            proxyUsername: credentials?.username,
+            proxyPassword: credentials?.password,
+            dnsPort: usesMihomoDNS ? dnsPort : nil,
+            mihomoPID: coreManager.currentPID,
+            bypassRules: systemProxyBypassList,
+            logLevel: clash.logLevel
+        )
+    }
+
+    private func startNetworkExtension(rendered: RenderedRuntimeConfig) async throws {
+        guard let configuration = makeTransparentProxyConfiguration(rendered: rendered) else {
+            throw NetworkExtensionError.invalidConfiguration
+        }
+        networkExtensionState = .activating
+        appendLog(
+            level: "info",
+            category: "Network Extension",
+            message: "Starting transparent proxy on 127.0.0.1:\(configuration.proxyPort)"
+                + (configuration.dnsPort.map { ", DNS port \($0)" } ?? "")
+        )
+        do {
+            try await networkExtensionController.start(configuration: configuration)
+            networkExtensionConnectionActive = true
+            networkExtensionState = .active
+            appendLog(level: "info", category: "Network Extension", message: "Transparent proxy active")
+        } catch {
+            networkExtensionConnectionActive = false
+            let message = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+            if let networkError = error as? NetworkExtensionError {
+                networkExtensionState = NetworkExtensionController.state(for: networkError)
+            } else {
+                networkExtensionState = .failed(message)
+            }
+            appendLog(level: "error", category: "Network Extension", message: message)
+            throw error
+        }
+    }
+
+    private func stopNetworkExtensionIfNeeded() async {
+        guard networkExtensionConnectionActive || networkExtensionState.isActive || networkExtensionState.isBusy else { return }
+        await networkExtensionController.stop()
+        networkExtensionConnectionActive = false
+        networkExtensionState = .inactive
+        appendLog(level: "info", category: "Network Extension", message: "Transparent proxy stopped")
+    }
+
+    var networkExtensionFailureMessage: String? {
+        switch networkExtensionState {
+        case .failed(let message):
+            return message
+        case .needsApproval:
+            return NetworkExtensionError.needsApproval.errorDescription
+        default:
+            return nil
+        }
+    }
+
+    func refreshNetworkExtensionStatus() async {
+        let state = await networkExtensionController.refreshState()
+        guard !isApplyingConfig else { return }
+        networkExtensionState = state
+        networkExtensionConnectionActive = state.isActive
+    }
+
     // MARK: System proxy
 
     /// If macOS still points at our mixed port while no core is running, restore direct mode.
@@ -649,7 +744,6 @@ extension AppModel {
         updatedVerge.enableTunMode = enabled
         var updatedClash = clash
         updatedClash.tunEnabled = enabled
-        if enabled && updatedClash.tunStack.isEmpty { updatedClash.tunStack = "system" }
         verge = updatedVerge
         clash = updatedClash
         verge.enableSystemProxy = enabled ? false : verge.enableSystemProxy
@@ -666,8 +760,18 @@ extension AppModel {
         let ok = await applyConfiguration()
         if isReloadingAfterRestore || isShuttingDown { return }
         if !ok {
-            // TUN failed (often missing privileges) or the restart failed; restore the
-            // previous configuration so networking and the toggle stay consistent.
+            // TUN failed (for example the network extension was not approved or this
+            // build lacks its entitlement); restore the previous configuration so
+            // networking and the toggle stay consistent.
+            var failureMessage = Localization.shared.t("settings.feedback.errors.clash.configUpdateFailed")
+            switch networkExtensionState {
+            case .failed(let message):
+                failureMessage = message
+            case .needsApproval:
+                failureMessage = NetworkExtensionError.needsApproval.errorDescription ?? failureMessage
+            default:
+                break
+            }
             verge = previousVerge
             verge.enableTunMode = previousVerge.enableTunMode
             clash = previousClash
@@ -676,7 +780,7 @@ extension AppModel {
             try? store.saveClash(clash)
             _ = await applyConfiguration()
             if enabled {
-                showToast(Localization.shared.t("settings.feedback.errors.clash.configUpdateFailed"), style: .error, duration: 4.5)
+                showToast(failureMessage, style: .error, duration: 6)
             }
         }
     }
@@ -796,6 +900,7 @@ extension AppModel {
             let host = verge.proxyHost.isEmpty ? "127.0.0.1" : verge.proxyHost
             _ = try? await systemProxyService.setEnabled(false, host: host, port: clash.mixedPort, bypass: systemProxyBypassList)
         }
+        await stopNetworkExtensionIfNeeded()
         await coreManager.stop(timeout: 2.5)
         if !vergeLoadFailed {
             try? store.saveVerge(verge)
@@ -828,6 +933,7 @@ private struct RuntimeRenderJob: Sendable {
     let verge: VergeConfig
     let dnsText: String?
     let dnsOverrideEnabled: Bool
+    let networkExtensionDNSPort: Int
 
     static func parseMapping(_ text: String) throws -> YAMLValue? {
         let meaningful = text.split(separator: "\n").contains { line in
@@ -876,7 +982,8 @@ private struct RuntimeRenderJob: Sendable {
             verge: runtimeVerge,
             profileUID: job.profileUID,
             dnsConfig: dnsConfig,
-            dnsOverrideEnabled: job.dnsOverrideEnabled
+            dnsOverrideEnabled: job.dnsOverrideEnabled,
+            networkExtensionDNSPort: job.networkExtensionDNSPort
         )
         return try ConfigRenderer.render(input)
     }

@@ -221,37 +221,6 @@ extension AppModel {
         return true
     }
 
-    func applyTunSettings(stack: String, autoRoute: Bool, strictRoute: Bool, autoDetect: Bool, dnsHijack: String, mtu: Int, device: String) async -> Bool {
-        if rejectIfConfigLoadFailed() { return false }
-        let previousClash = clash
-        var next = clash
-        next.tunStack = stack
-        next.tunAutoRoute = autoRoute
-        next.tunStrictRoute = strictRoute
-        next.tunAutoDetectInterface = autoDetect
-        next.tunDNSHijack = dnsHijack
-        next.tunMTU = max(576, min(65535, mtu))
-        next.tunDevice = device.trimmingCharacters(in: .whitespacesAndNewlines)
-        clash = next
-        do { try store.saveClash(next) } catch {
-            showError(error)
-            clash = previousClash
-            return false
-        }
-        if isCoreRunning {
-            let ok = await applyConfiguration()
-            if isReloadingAfterRestore { return false }
-            if !ok {
-                clash = previousClash
-                try? store.saveClash(previousClash)
-                _ = await applyConfiguration()
-                return false
-            }
-        }
-        showToast(Localization.shared.t("settings.modals.tun.messages.applied"), style: .success)
-        return true
-    }
-
     func applyExternalController(enabled: Bool, address: String, secret: String) async -> Bool {
         if rejectIfConfigLoadFailed() { return false }
         let trimmedAddress = address.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -659,7 +628,7 @@ extension AppModel {
             corePath: corePath.isEmpty ? nil : corePath,
             coreState: state,
             profileCount: profiles.userProfiles.count,
-            runningMode: "Sidecar"
+            runningMode: networkExtensionState.isActive ? "Sidecar + Network Extension" : "Sidecar"
         )
     }
 
